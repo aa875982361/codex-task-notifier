@@ -3,11 +3,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
 import time
-import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
@@ -61,13 +61,25 @@ def is_privacy_url(value: str) -> bool:
     return urlparse(value).path.rstrip("/").endswith("/private")
 
 
-def make_privacy_payload(session_id: Any = None) -> dict[str, Any]:
+def stable_delivery_id(event: Mapping[str, Any]) -> str:
+    session_id = str(event.get("session_id") or "")
+    turn_id = str(event.get("turn_id") or "")
+    if session_id and turn_id:
+        identity = f"turn|{session_id}|{turn_id}".encode("utf-8")
+    else:
+        identity = json.dumps(
+            event, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+    return hashlib.sha256(identity).hexdigest()
+
+
+def make_privacy_payload(event: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "schema_version": SCHEMA_VERSION,
         "event": "codex.task.completed",
         "privacy_mode": True,
-        "session_id": session_id,
-        "delivery_id": uuid.uuid4().hex,
+        "session_id": event.get("session_id"),
+        "delivery_id": stable_delivery_id(event),
         "occurred_at": datetime.now().astimezone().isoformat(timespec="seconds"),
     }
 
@@ -169,7 +181,7 @@ def main() -> int:
                 return 0
             payload = make_activity_payload(event.get("session_id"))
         else:
-            payload = make_privacy_payload(event.get("session_id")) if is_privacy_url(url) else make_payload(event)
+            payload = make_privacy_payload(event) if is_privacy_url(url) else make_payload(event)
         default_timeout = "2" if event_name == "UserPromptSubmit" else "7"
         default_attempts = "1" if event_name == "UserPromptSubmit" else "2"
         timeout = float(os.environ.get("CODEX_NOTIFY_TIMEOUT", default_timeout))

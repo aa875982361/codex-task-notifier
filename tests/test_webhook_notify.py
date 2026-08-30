@@ -18,6 +18,22 @@ import codex_hook_agent
 
 
 class WebhookNotifyTests(unittest.TestCase):
+    def test_privacy_delivery_id_is_stable_for_the_same_event(self):
+        event = {
+            "hook_event_name": "Stop",
+            "session_id": "stable-session",
+            "turn_id": "stable-turn",
+            "last_assistant_message": "sensitive",
+        }
+        first = webhook_notify.make_privacy_payload(event)
+        second = webhook_notify.make_privacy_payload({**event, "last_assistant_message": "changed transient value"})
+        self.assertEqual(first["delivery_id"], second["delivery_id"])
+        self.assertNotIn("sensitive", first["delivery_id"])
+        self.assertNotEqual(
+            first["delivery_id"],
+            webhook_notify.make_privacy_payload({**event, "turn_id": "other-turn"})["delivery_id"],
+        )
+
     def test_posix_hook_has_no_language_runtime_dependency(self):
         plugin_root = Path(__file__).resolve().parents[1]
         hooks = json.loads(
@@ -31,6 +47,7 @@ class WebhookNotifyTests(unittest.TestCase):
         self.assertNotIn("python", command.lower())
         self.assertNotIn("node", command.lower())
         self.assertNotIn("jq", command.lower())
+        self.assertNotIn("cksum", (plugin_root / "scripts" / "webhook_notify.sh").read_text(encoding="utf-8"))
 
     def test_posix_hook_forwards_original_json_with_curl(self):
         received = {}
@@ -121,6 +138,7 @@ class WebhookNotifyTests(unittest.TestCase):
                 length = int(self.headers["Content-Length"])
                 received["headers"] = self.headers
                 received["body"] = self.rfile.read(length)
+                received.setdefault("bodies", []).append(received["body"])
                 self.send_response(204)
                 self.end_headers()
 
@@ -128,7 +146,9 @@ class WebhookNotifyTests(unittest.TestCase):
                 pass
 
         server = HTTPServer(("127.0.0.1", 0), Handler)
-        thread = threading.Thread(target=server.handle_request)
+        thread = threading.Thread(
+            target=lambda: [server.handle_request() for _ in range(2)]
+        )
         thread.start()
         sensitive = "TOP-SECRET-TASK-CONTENT"
         event = {
@@ -157,14 +177,29 @@ class WebhookNotifyTests(unittest.TestCase):
                     },
                     check=True,
                 )
+                repeated = subprocess.run(
+                    ["sh", str(plugin_root / "scripts" / "webhook_notify.sh")],
+                    input=json.dumps({**event, "last_assistant_message": "changed transient value", "transient": "new"}),
+                    text=True,
+                    capture_output=True,
+                    env={
+                        **os.environ,
+                        "PLUGIN_DATA": directory,
+                        "CODEX_NOTIFY_WEBHOOK_URL": (
+                            f"http://127.0.0.1:{server.server_port}/notify/private"
+                        ),
+                    },
+                    check=True,
+                )
         finally:
             thread.join(timeout=2)
             server.server_close()
 
         self.assertEqual(json.loads(result.stdout), {"continue": True})
+        self.assertEqual(json.loads(repeated.stdout), {"continue": True})
         self.assertEqual(received["headers"]["X-Codex-Payload"], "privacy-minimal")
         self.assertNotIn(sensitive.encode(), received["body"])
-        payload = json.loads(received["body"])
+        payload = json.loads(received["bodies"][0])
         self.assertEqual(
             set(payload),
             {"schema_version", "event", "privacy_mode", "session_id", "delivery_id", "occurred_at"},
@@ -172,6 +207,8 @@ class WebhookNotifyTests(unittest.TestCase):
         self.assertTrue(payload["privacy_mode"])
         self.assertEqual(payload["session_id"], "session-private")
         self.assertTrue(payload["delivery_id"])
+        repeated_payload = json.loads(received["bodies"][1])
+        self.assertEqual(payload["delivery_id"], repeated_payload["delivery_id"])
 
     def test_posix_user_prompt_uploads_only_session_activity(self):
         received = {}
@@ -302,7 +339,7 @@ class WebhookNotifyTests(unittest.TestCase):
             'Write-DeliveryLog "sent"',
             'EndsWith(\'/private\'',
             '"privacy-minimal"',
-            "[Guid]::NewGuid()",
+            "Get-StableDeliveryId $eventData $inputText",
         ):
             self.assertIn(required_contract, powershell)
 
@@ -403,7 +440,9 @@ class WebhookNotifyTests(unittest.TestCase):
     def test_python_privacy_payload_is_minimal(self):
         self.assertTrue(webhook_notify.is_privacy_url("https://example.test/hook/private"))
         self.assertFalse(webhook_notify.is_privacy_url("https://example.test/hook/token"))
-        payload = webhook_notify.make_privacy_payload("session-private")
+        payload = webhook_notify.make_privacy_payload(
+            {"hook_event_name": "Stop", "session_id": "session-private"}
+        )
         self.assertEqual(
             set(payload),
             {"schema_version", "event", "privacy_mode", "session_id", "delivery_id", "occurred_at"},

@@ -40,6 +40,19 @@ read_url_file() {
     return 1
 }
 
+hash_bytes() {
+    input_file=$1
+    if command -v sha256sum >/dev/null 2>&1; then
+        if [ "$input_file" = '-' ]; then sha256sum; else sha256sum "$input_file"; fi | sed 's/[[:space:]].*$//'
+    elif command -v shasum >/dev/null 2>&1; then
+        if [ "$input_file" = '-' ]; then shasum -a 256; else shasum -a 256 "$input_file"; fi | sed 's/[[:space:]].*$//'
+    elif command -v openssl >/dev/null 2>&1; then
+        if [ "$input_file" = '-' ]; then openssl dgst -sha256; else openssl dgst -sha256 "$input_file"; fi | sed 's/^.*= [[:space:]]*//'
+    else
+        return 1
+    fi
+}
+
 configured_url=${CODEX_NOTIFY_WEBHOOK_URL:-}
 if [ -z "$configured_url" ] && [ -n "${CODEX_NOTIFY_URL_FILE:-}" ]; then
     configured_url=$(read_url_file "$CODEX_NOTIFY_URL_FILE") || configured_url=''
@@ -100,6 +113,7 @@ if [ "$event_name" = 'Stop' ] && grep -Eq '(^|[,{[:space:]])"stop_hook_active"[[
 fi
 
 session_id=$(sed -n 's/.*[,{][[:space:]]*"session_id"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9._:-]*\)".*/\1/p' "$event_file" | sed -n '1p')
+turn_id=$(sed -n 's/.*[,{][[:space:]]*"turn_id"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9._:-]*\)".*/\1/p' "$event_file" | sed -n '1p')
 
 payload_type='hook-input'
 event_header='codex.task.completed'
@@ -117,7 +131,17 @@ if [ "$event_name" = 'UserPromptSubmit' ]; then
     event_header='codex.session.active'
 elif [ "$privacy_mode" = true ]; then
     occurred_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || printf '1970-01-01T00:00:00Z')
-    delivery_id="$(date -u '+%s' 2>/dev/null || printf '0')-$$-${event_file##*.}"
+    if [ -n "$session_id" ] && [ -n "$turn_id" ]; then
+        if ! delivery_id=$(printf 'turn|%s|%s' "$session_id" "$turn_id" | hash_bytes -); then
+            log_delivery 'failed' 'privacy mode requires sha256sum, shasum, or openssl'
+            exit 0
+        fi
+    else
+        if ! delivery_id=$(hash_bytes "$event_file"); then
+            log_delivery 'failed' 'privacy mode requires sha256sum, shasum, or openssl'
+            exit 0
+        fi
+    fi
     if ! printf '{"schema_version":"1","event":"codex.task.completed","privacy_mode":true,"session_id":"%s","delivery_id":"%s","occurred_at":"%s"}\n' \
         "$session_id" "$delivery_id" "$occurred_at" > "$event_file"; then
         log_delivery 'failed' 'could not create privacy payload'

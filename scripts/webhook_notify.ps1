@@ -41,6 +41,24 @@ function Test-WebhookUrl([string] $Value) {
     return $Value
 }
 
+function Get-StableDeliveryId($Event, [string] $EventText) {
+    $sha256 = [Security.Cryptography.SHA256]::Create()
+    try {
+        $sessionId = [string] $Event.session_id
+        $turnId = [string] $Event.turn_id
+        $identity = if (-not [string]::IsNullOrWhiteSpace($sessionId) -and -not [string]::IsNullOrWhiteSpace($turnId)) {
+            "turn|$sessionId|$turnId"
+        } else {
+            $EventText
+        }
+        $bytes = [Text.Encoding]::UTF8.GetBytes($identity)
+        return ([BitConverter]::ToString($sha256.ComputeHash($bytes))).Replace("-", "").ToLowerInvariant()
+    }
+    finally {
+        $sha256.Dispose()
+    }
+}
+
 function Get-ConfiguredUrl {
     if (-not [string]::IsNullOrWhiteSpace($env:CODEX_NOTIFY_WEBHOOK_URL)) {
         return Test-WebhookUrl $env:CODEX_NOTIFY_WEBHOOK_URL.Trim()
@@ -133,7 +151,7 @@ try {
             event = "codex.task.completed"
             privacy_mode = $true
             session_id = [string] $eventData.session_id
-            delivery_id = [Guid]::NewGuid().ToString("N")
+            delivery_id = Get-StableDeliveryId $eventData $inputText
             occurred_at = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
         } | ConvertTo-Json -Compress)
         $payloadType = "privacy-minimal"

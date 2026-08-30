@@ -45,9 +45,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\configure.ps1 
 ```
 
 Windows 上的 Stop Hook 使用系统自带的 Windows PowerShell 和 .NET；macOS/Linux 使用
-POSIX `sh` 和 `curl`。所有平台的运行时和配置流程都不依赖 Python、Node 或 `jq`。
+POSIX `sh` 和 `curl`。隐私模式还需要 `sha256sum`、`shasum` 或 `openssl` 之一，用于本地生成稳定且低碰撞的投递 ID。所有平台的运行时和配置流程都不依赖 Python、Node 或 `jq`。
 Codex 通过 `commandWindows` 自动选择 Windows 命令。macOS 系统自带 `curl`；精简版
-Linux 若未包含 `curl`，需要由系统包管理器安装。
+Linux 若未包含 `curl` 或隐私模式所需的 SHA-256 工具，需要由系统包管理器安装。
 
 链接保存在 `~/.codex/codex-task-notifier.url`；macOS/Linux 配置脚本会将权限设为
 `600`，Windows 文件位于当前用户的个人配置目录。环境变量
