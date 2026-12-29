@@ -13,3 +13,4 @@ codex-task-notifier.url
 __pycache__/
 *.py[cod]
 .DS_Store
+codex-task-projects.json

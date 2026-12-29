@@ -1,6 +1,6 @@
 {
   "name": "codex-task-notifier",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Send completed Codex task notifications with an optional privacy mode.",
   "author": {
     "name": "Codex Hook"
@@ -8,7 +8,7 @@
   "interface": {
     "displayName": "Codex Task Notifier",
     "shortDescription": "Forward task completions with optional local redaction.",
-    "longDescription": "Posts Codex completion and session-activity events to one machine-specific webhook URL. Authorized mobile replies are queued in the original Codex session. Privacy mode remains notification-only.",
+    "longDescription": "Posts Codex completion and session-activity events to the default webhook or a folder-specific webhook. Project agents can start and resume tasks. Authorized mobile replies are queued in the original Codex session. Privacy mode remains notification-only.",
     "developerName": "Codex Hook",
     "category": "Productivity",
     "capabilities": [

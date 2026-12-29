@@ -2,6 +2,15 @@
 
 # Codex notification hooks for macOS/Linux. Runtime dependencies: POSIX sh and curl.
 
+if [ -f "$HOME/.codex/codex-task-projects.json" ]; then
+    if command -v python3 >/dev/null 2>&1; then
+        exec python3 "$(dirname "$0")/webhook_notify.py" --native
+    fi
+    echo 'Project notification skipped: Python 3 is required' >&2
+    echo '{"continue":true}'
+    exit 0
+fi
+
 plugin_name='codex-task-notifier'
 event_file=''
 

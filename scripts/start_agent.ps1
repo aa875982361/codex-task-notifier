@@ -1,4 +1,9 @@
 $ErrorActionPreference = "Stop"
+
+if (Test-Path -LiteralPath (Join-Path $HOME ".codex\codex-task-projects.json") -PathType Leaf) {
+    & python -X utf8 (Join-Path $PSScriptRoot "codex_hook_agent.py")
+    exit $LASTEXITCODE
+}
 $agentVersion = "0.3.0"
 
 $instanceMutex = New-Object Threading.Mutex($false, "Local\CodexTaskNotifierAgent")

@@ -1,5 +1,10 @@
 $ErrorActionPreference = "Stop"
 
+if (Test-Path -LiteralPath (Join-Path $HOME ".codex\codex-task-projects.json") -PathType Leaf) {
+    & python -X utf8 (Join-Path $PSScriptRoot "webhook_notify.py") --native
+    exit $LASTEXITCODE
+}
+
 $pluginName = "codex-task-notifier"
 $eventData = $null
 

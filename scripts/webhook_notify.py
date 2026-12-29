@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import projects
 import hashlib
 import json
 import os
@@ -109,7 +110,7 @@ def make_payload(event: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def post_json(url: str, payload: Mapping[str, Any], timeout: float = 7) -> int:
+def post_json(url: str, payload: Mapping[str, Any], timeout: float = 7, request_id: str = "") -> int:
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     headers = {
         "Content-Type": "application/json; charset=utf-8",
@@ -119,10 +120,13 @@ def post_json(url: str, payload: Mapping[str, Any], timeout: float = 7) -> int:
         "X-Codex-Payload": (
             "activity-minimal" if payload.get("event") == "codex.session.active"
             else "privacy-minimal" if payload.get("privacy_mode") is True
+            else "hook-input" if payload.get("hook_event_name") == "Stop"
             else "normalized"
         ),
     }
-    if os.environ.get("CODEX_REMOTE_RESUME_REQUEST_ID", "").strip():
+    if request_id:
+        headers["X-Codex-Resume-Request-Id"] = request_id
+    elif os.environ.get("CODEX_REMOTE_RESUME_REQUEST_ID", "").strip():
         headers["X-Codex-Resume-Request-Id"] = os.environ["CODEX_REMOTE_RESUME_REQUEST_ID"].strip()
     if os.environ.get("CODEX_REMOTE_SOURCE_TASK_ID", "").strip():
         headers["X-Codex-Source-Task-Id"] = os.environ["CODEX_REMOTE_SOURCE_TASK_ID"].strip()
@@ -170,7 +174,9 @@ def main() -> int:
         if event_name == "Stop" and event.get("stop_hook_active"):
             return 0
 
-        url = configured_url()
+        routes = projects.load()
+        route = projects.match(routes, event.get("cwd")) if routes else None
+        url = route["webhook"] if route else configured_url()
         if not url:
             log_delivery("skipped", event, "webhook URL is not configured")
             return 0
@@ -181,7 +187,13 @@ def main() -> int:
                 return 0
             payload = make_activity_payload(event.get("session_id"))
         else:
-            payload = make_privacy_payload(event) if is_privacy_url(url) else make_payload(event)
+            if is_privacy_url(url):
+                payload = make_privacy_payload(event)
+            elif not route and "--native" in sys.argv:
+                # Preserve the original Stop payload for existing global integrations.
+                payload = event
+            else:
+                payload = make_payload(event)
         default_timeout = "2" if event_name == "UserPromptSubmit" else "7"
         default_attempts = "1" if event_name == "UserPromptSubmit" else "2"
         timeout = float(os.environ.get("CODEX_NOTIFY_TIMEOUT", default_timeout))

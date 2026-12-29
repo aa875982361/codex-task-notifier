@@ -1,0 +1,105 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import projects
+import codex_hook_agent as agent
+import webhook_notify as webhook
+
+
+class ProjectTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name).resolve()
+        self.shop = self.home / "商城 项目"
+        self.child = self.shop / "child"
+        self.child.mkdir(parents=True)
+        env = patch.dict(os.environ, HOME=str(self.home), CODEX_NOTIFY_WEBHOOK_URL="https://example.test/hooks/codex/owner")
+        env.start()
+        self.addCleanup(env.stop)
+        self.bind(self.shop, "alice")
+
+    def bind(self, folder, token, *args, check=True):
+        return subprocess.run([sys.executable, str(SCRIPTS / "projects.py"), "bind", str(folder), *args],
+                              input=f'CODEX_PROJECT_WEBHOOK_URL="https://example.test/hooks/codex/{token}"',
+                              text=True, capture_output=True, check=check)
+
+    def deliver(self, cwd, kind="Stop"):
+        event = {"hook_event_name": kind, "cwd": str(cwd), "session_id": "thread", "turn_id": "1",
+                 "last_assistant_message": "机密", "prompt": "机密"}
+        with patch.object(webhook, "post_json") as post, patch("json.load", return_value=event), patch.object(webhook, "hook_result"):
+            webhook.main()
+            return post.call_args
+
+    def test_longest_real_directory_wins_and_default_is_unchanged(self):
+        self.assertTrue(self.deliver(self.child).args[0].endswith("/alice"))
+        self.bind(self.child, "bob")
+        alias = self.home / "alias"
+        alias.symlink_to(self.child, target_is_directory=True)
+        self.assertTrue(self.deliver(alias).args[0].endswith("/bob"))
+        self.assertTrue(self.deliver(self.shop).args[0].endswith("/alice"))
+        self.assertTrue(self.deliver(str(self.shop) + "2").args[0].endswith("/owner"))
+        activity = self.deliver(self.child, "UserPromptSubmit")
+        self.assertTrue(activity.args[0].endswith("/bob"))
+        self.assertNotIn("机密", str(activity.args[1]))
+
+    def test_rebind_privacy_and_no_fallback_for_bad_config(self):
+        self.assertNotEqual(self.bind(self.child, "alice", check=False).returncode, 0)
+        self.assertNotEqual(self.bind(self.shop, "bob", check=False).returncode, 0)
+        self.bind(self.shop, "bob/private", "--replace")
+        private = self.deliver(self.shop)
+        self.assertTrue(private.args[1]["privacy_mode"])
+        self.assertNotIn("机密", str(private.args[1]))
+        self.assertNotIn("cwd", private.args[1])
+        self.assertEqual(projects.registry().stat().st_mode & 0o077, 0)
+        projects.registry().write_text("{")
+        with patch.object(webhook, "log_delivery"), patch("sys.stderr"):
+            self.assertIsNone(self.deliver(self.shop))
+
+    def test_notify_only_never_polls_and_unbind_restores_default(self):
+        subprocess.run([sys.executable, str(SCRIPTS / "projects.py"), "bind", str(self.shop), "--replace"],
+                       input='CODEX_PROJECT_NOTIFY_URL="https://example.test/hooks/codex/bob"',
+                       text=True, capture_output=True, check=True)
+        self.assertFalse(projects.load()[self.shop]["remote"])
+        with patch.object(agent, "acquire_single_instance_lock", return_value=True), \
+                patch.object(agent, "codex_version", return_value="test"), \
+                patch.object(agent, "poll", return_value=403) as poll:
+            self.assertEqual(agent.main(), 2)
+            poll.assert_called_once()
+            self.assertEqual(poll.call_args.args[1], "owner")
+        subprocess.run([sys.executable, str(SCRIPTS / "projects.py"), "unbind", str(self.shop)],
+                       capture_output=True, check=True)
+        self.assertFalse(projects.registry().exists())
+        self.assertTrue(self.deliver(self.child).args[0].endswith("/owner"))
+
+    @patch.object(agent, "request_json")
+    @patch.object(webhook, "post_json")
+    @patch("subprocess.run")
+    def test_project_execution_ignores_injected_root_and_checks_resume(self, run, post, request):
+        route = projects.load()[self.shop]
+        job = {"id": "job", "kind": "new", "prompt": "$(echo hi)", "cwd": str(self.home)}
+        run.return_value.returncode = 0
+        run.return_value.stdout = '\n'.join(json.dumps(item) for item in [
+            {"type": "thread.started", "thread_id": "thread"},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "answer"}},
+        ])
+        agent.execute_project(self.shop, route, job)
+        self.assertEqual(run.call_args.kwargs["cwd"], str(self.shop))
+        self.assertEqual(run.call_args.kwargs["input"], job["prompt"])
+        self.assertNotIn(job["prompt"], run.call_args.args[0])
+        self.assertEqual(post.call_args.kwargs["request_id"], "job")
+        self.assertEqual(post.call_args.args[1]["task"]["session_id"], "thread")
+        agent.execute_project(self.shop, route, dict(job, kind="resume", session_id="thread"))
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(request.call_args.args[2]["failure_code"], "project_changed")
+        agent.execute_project(self.shop, route, dict(job, kind="resume", cwd=str(self.child), session_id="thread"))
+        self.assertEqual(run.call_args.args[0][-3:], ["resume", "thread", "-"])
+        self.assertEqual(post.call_count, 2)

@@ -8,7 +8,7 @@ Codex Task Notifier 是一个面向 Codex 的任务完成通知 Hook 插件。Co
 - **支持远程继续任务**：可选开启远程操作，在小程序中授权后继续本机 Codex 会话。
 - **避免过期提醒**：继续在同一会话输入时，自动取消尚未发送的上一条提醒。
 - **隐私模式**：可只上报完成状态，不发送任务内容、工作目录、模型或回合 ID。
-- **跨平台、零运行时依赖**：通知 Hook 支持 macOS、Linux 和 Windows，不依赖 Python、Node 或 `jq`。
+- **跨平台**：未启用项目绑定时，默认通知 Hook 支持 macOS、Linux 和 Windows，不依赖 Python、Node 或 `jq`。
 
 适合正在寻找 **Codex 微信通知**、**Codex 任务完成提醒**、**Codex Hook 通知** 或 **Codex 远程操作** 工具的用户。
 
@@ -24,7 +24,30 @@ Codex Task Notifier 是一个面向 Codex 的任务完成通知 Hook 插件。Co
 
 每个主任务回合结束时，插件监听 `Stop` 事件；用户在同一会话继续输入时，插件监听 `UserPromptSubmit` 事件并取消尚未发送的旧提醒。邮件等下游通知由服务器统一分发。一个账号可以生成多份配置，每份配置只应放在一台电脑上。
 
-## 配置
+## 按文件夹绑定微信用户（0.4.0）
+
+先升级通知服务和小程序。电脑上启用本版插件，安装 Python 3.9+。远程新建和继续项目任务还需要已登录的 Codex CLI，本地测试版本为 0.173.0。请先退出旧版 Agent，避免旧进程占用单实例锁。
+
+1. 每位接收人在自己的小程序进入「配置 Hook」，选择「项目文件夹」并填写项目名。需要发任务时，选择「普通模式」和「通知并允许远程操作 Codex」，确认后复制配置。微信通知另需开启订阅并保有可用次数。
+2. 电脑主人在本插件目录运行以下命令，将示例路径换成要分配的目录。提示输入时粘贴整行项目配置。每个目录使用独立配置，不要把项目地址设为全局环境变量。
+3. 启动新版 Agent。已运行的新版 Agent 会重新读取绑定文件。打开或恢复 Codex 会话也会触发启动检查。手机首页「任务记录」可以切换项目、提交新任务，点开已完成记录可以继续。
+
+```sh
+python3 scripts/projects.py bind "/Users/me/work/shop"
+python3 scripts/projects.py bind "/Users/me/work/video"
+python3 scripts/projects.py list
+sh scripts/start_agent.sh
+```
+
+Windows 使用 `python -X utf8 scripts/projects.py bind "D:\work\shop"`，再运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\start_agent.ps1`。项目模式需要能通过 `python` 找到 Python 3。
+
+- 配置保存在 `~/.codex/codex-task-projects.json`，包含私密令牌。匹配依据是任务的工作目录，优先选择最具体的真实目录，未绑定目录沿用原配置。投递失败不会改发给默认账号。配置损坏或无法判断工作目录时，插件会暂停本次投递。
+- 通知记录从绑定后开始，不导入旧会话。更换接收人后，新完成的回合会发给新接收人，包括在旧会话发起的回合。切换前建议完成正在执行的任务并另开会话。接收人此前已收到的记录仍在原账号。
+- 轮换或换人时先在小程序撤销旧配置或轮换令牌，再运行 `python3 scripts/projects.py bind "/Users/me/work/shop" --replace` 并粘贴新配置。解绑用 `python3 scripts/projects.py unbind "/Users/me/work/shop"`，之后新通知恢复上级目录或默认配置。已注册的远程令牌固定在首次绑定，解绑后重新绑定请使用新配置。
+- 同一项目按顺序执行，不同项目可以并行。远程项目任务通过 `codex exec` 或 `codex exec resume` 运行，禁用此次 CLI 的 hooks，由 Agent 单独回传最终答复。关闭远程操作后停止领取新任务，已启动的进程可能继续执行。
+- 本版使用 `workspace-write` 并校验启动目录。目录路由无法隔离整台电脑的读取权限、历史会话、凭证或外部工具。只向可信用户开放远程操作。
+
+## 默认机器配置
 
 只需要配置一个变量。推荐将变量放入插件运行环境中：
 
@@ -45,7 +68,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\configure.ps1 
 ```
 
 Windows 上的 Stop Hook 使用系统自带的 Windows PowerShell 和 .NET；macOS/Linux 使用
-POSIX `sh` 和 `curl`。隐私模式还需要 `sha256sum`、`shasum` 或 `openssl` 之一，用于本地生成稳定且低碰撞的投递 ID。所有平台的运行时和配置流程都不依赖 Python、Node 或 `jq`。
+POSIX `sh` 和 `curl`。隐私模式还需要 `sha256sum`、`shasum` 或 `openssl` 之一，用于本地生成稳定且低碰撞的投递 ID。未启用项目绑定时，默认通知不需要安装 Python、Node 或 `jq`。
 Codex 通过 `commandWindows` 自动选择 Windows 命令。macOS 系统自带 `curl`；精简版
 Linux 若未包含 `curl` 或隐私模式所需的 SHA-256 工具，需要由系统包管理器安装。
 
@@ -69,7 +92,7 @@ Linux 若未包含 `curl` 或隐私模式所需的 SHA-256 工具，需要由系
 Codex 在首次启动或恢复会话时会自动在后台启动 Agent，无需用户每次手动打开窗口。
 Agent 不会安装为系统服务，也不会设置开机启动；只有 Codex 启动过后才会在本次
 登录期间驻留。多个 Codex 任务共用同一个 Agent 进程。macOS 参考 Agent 需要本机
-Python 3；Windows Agent 仅使用系统 PowerShell 5.1。
+Python 3；Windows 的默认机器 Agent 仅使用系统 PowerShell 5.1。
 
 以下命令保留为手动排障入口：
 
@@ -161,7 +184,7 @@ Agent 复用本机已保存的 Webhook Token，只能领取属于这份配置的
 ## 验证
 
 ```bash
-python3 -m unittest discover -s tests -v  # 仅开发测试需要 Python
+python3 -m unittest discover -s tests -v
 python3 ../../.codex/skills/.system/plugin-creator/scripts/validate_plugin.py .
 ```
 
