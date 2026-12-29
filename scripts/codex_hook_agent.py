@@ -7,6 +7,7 @@ import json
 import shutil
 import threading
 import codex_app_server
+import desktop_sync
 import projects
 import webhook_notify
 import os
@@ -157,7 +158,23 @@ def execute_job(base: str, token: str, job: dict) -> None:
                      f"codex queue 入队失败（退出码 {result.returncode}），请检查 CLI 版本和原会话")
 
 
-def execute_project(root, route, job):
+class ProjectWorker(threading.Thread):
+    def __init__(self, root, route, job):
+        super().__init__(target=execute_project, args=(root, route, job, self.set_phase))
+        self.job_id = job["id"]
+        self.binding = route["binding"]
+        self.started_at = time.monotonic()
+        self.phase = "starting"
+
+    def set_phase(self, phase):
+        self.phase = phase
+
+    def progress(self):
+        return {"job_id": self.job_id, "phase": self.phase,
+                "elapsed_seconds": min(3600, int(time.monotonic() - self.started_at))}
+
+
+def execute_project(root, route, job, progress=lambda phase: None):
     """Execute in the locally selected folder. Report only the final message."""
     base, token = agent_base_and_token(route["webhook"])
     binding = route["binding"]
@@ -171,14 +188,15 @@ def execute_project(root, route, job):
     session = job.get("session_id")
     prompt = job.get("prompt")
     cwd = Path(job["cwd"]) if resume and job.get("cwd") else root
-    if (job.get("kind") not in ("resume", "new") or not prompt or "\0" in prompt
+    if (job.get("kind") not in ("resume", "new") or not isinstance(prompt, str) or not prompt.strip() or "\0" in prompt
             or (resume and not re.fullmatch(r"[A-Za-z0-9._:][A-Za-z0-9._:-]*", session or ""))):
         return failed("invalid_job", "远程任务格式错误")
     if not route["remote"] or not cwd.is_absolute() or not cwd.is_dir() or projects.match(projects.load(), cwd) != route:
         return failed("project_changed", "项目目录已变更或解除绑定")
+    cwd = desktop_sync.canonical(cwd)
     try:
         session, answer = codex_app_server.run_turn(
-            codex_command(), cwd, prompt, session if resume else None, AGENT_VERSION,
+            codex_command(), cwd, prompt, session if resume else None, AGENT_VERSION, progress=progress,
         )
     except codex_app_server.TurnError as error:
         return failed(error.code, str(error))
@@ -186,6 +204,7 @@ def execute_project(root, route, job):
         return failed("codex_not_found", "无法启动 Codex CLI")
     if projects.match(projects.load(), cwd) != route:
         return failed("project_changed", "项目绑定已变化，未发送结果")
+    progress("delivering")
     payload = webhook_notify.make_payload({"session_id": session, "turn_id": job["id"],
         "cwd": str(cwd), "last_assistant_message": answer})
     for attempt in range(3):
@@ -197,21 +216,24 @@ def execute_project(root, route, job):
     failed("delivery_failed", "Codex 已执行，但结果未能送达，请先检查本机记录")
 
 
-def poll(base, token, metadata, root, route, running):
+def poll(base, token, metadata, root, route, running, *, draining=False):
     if route:
         metadata = dict(metadata, project_binding=route["binding"])
+        worker = running.get(root)
+        if isinstance(worker, ProjectWorker) and worker.is_alive() and worker.binding == route["binding"]:
+            metadata["progress"] = worker.progress()
     status, detail = request_json(f"{base}/heartbeat", token, metadata, timeout=5)
     if status != 200:
         return status
     if not detail or bool(detail.get("project_mode")) != bool(route):
         return 409
-    if running.get(root) and running[root].is_alive():
+    if draining or (running.get(root) and running[root].is_alive()):
         return status
     status, detail = request_json(f"{base}/jobs/claim", token, metadata, timeout=5)
     if status == 200 and detail and detail.get("job"):
         job = detail["job"]
         if route:
-            thread = threading.Thread(target=execute_project, args=(root, route, job))
+            thread = ProjectWorker(root, route, job)
         else:
             thread = threading.Thread(target=execute_job, args=(base, token, job))
         running[root] = thread
@@ -219,8 +241,52 @@ def poll(base, token, metadata, root, route, running):
     return status
 
 
+def version_number(value):
+    return tuple(map(int, value.split(".")))
+
+
+def acquire_or_upgrade():
+    # Plugin caches can use different directories for successive versions.
+    # Ask the old owner to drain. Each launcher only executes its own installed code.
+    directory = Path.home() / ".codex"
+    active = directory / "codex-task-notifier-agent.version"
+    deadline = time.monotonic() + 3660
+    while time.monotonic() < deadline:
+        lock = acquire_single_instance_lock()
+        if lock is not None:
+            active.write_text(f"{os.getpid()} {AGENT_VERSION}", encoding="ascii")
+            return lock
+        try:
+            pid, version = active.read_text(encoding="ascii").split()
+            if not pid.isdecimal() or version_number(version) >= version_number(AGENT_VERSION):
+                return None
+            (directory / f"codex-task-upgrade-{pid}").touch()
+        except (OSError, ValueError):
+            return None
+        time.sleep(2)
+    return None
+
+
+def waiting_for_handoff():
+    request = Path.home() / ".codex" / f"codex-task-upgrade-{os.getpid()}"
+    try:
+        return 0 <= time.time() - request.stat().st_mtime < 10
+    except OSError:
+        return False
+
+
+def newer_install():
+    # Only restart the launcher at this path. Never execute a path provided by a job.
+    try:
+        manifest = Path(__file__).resolve().parents[1] / ".codex-plugin" / "plugin.json"
+        version = json.loads(manifest.read_text(encoding="utf-8"))["version"]
+        return version_number(version) > version_number(AGENT_VERSION)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def main() -> int:
-    instance_lock = acquire_single_instance_lock()
+    instance_lock = acquire_or_upgrade()
     if instance_lock is None:
         return 0
     metadata = {"platform": "windows" if os.name == "nt" else "macos" if sys.platform == "darwin" else platform.system().lower(),
@@ -229,6 +295,13 @@ def main() -> int:
     running = {}
     while True:
         try:
+            handoff = waiting_for_handoff()
+            updating = handoff or newer_install()
+            if updating and not any(worker.is_alive() for worker in running.values()):
+                if handoff:
+                    (Path.home() / ".codex" / f"codex-task-upgrade-{os.getpid()}").unlink(missing_ok=True)
+                    return 0
+                return 75
             routes = projects.load()
             targets = [(root, route, route["webhook"]) for root, route in routes.items()
                        if route["remote"] and root.is_dir() and not webhook_notify.is_privacy_url(route["webhook"])]
@@ -238,9 +311,11 @@ def main() -> int:
             if not targets:
                 return 0
             for root, route, url in targets:
+                if updating and not (running.get(root) and running[root].is_alive()):
+                    continue
                 try:
                     base, token = agent_base_and_token(url)
-                    status = poll(base, token, metadata, root, route, running)
+                    status = poll(base, token, metadata, root, route, running, draining=updating)
                     if status == 403 and not route and len(targets) == 1:
                         return 2
                     if status >= 400 and status != 403:

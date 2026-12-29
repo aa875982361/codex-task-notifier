@@ -52,6 +52,22 @@ python3 "<installedPath>/scripts/projects.py" qr "/绝对路径/目标项目" --
 - 升级后请等当前任务完成，再重启正在运行的旧 Agent。已有绑定无需重扫。项目任务需要支持 `thread/start`、`thread/resume` 和 `turn/start` 的 Codex CLI，已在 0.173.0 验证。
 - 本版使用 `workspace-write` 并校验启动目录。目录路由无法隔离整台电脑的读取权限、历史会话、凭证或外部工具。只向可信用户开放远程操作。
 
+## 桌面会话与进度（0.7.0）
+
+在插件目录中可以为本机所有远程项目开启或关闭自动打开。默认关闭，切换后下一次新建任务生效，无需重启或重新绑定。
+
+```sh
+python3 scripts/projects.py auto-open on
+python3 scripts/projects.py auto-open off
+```
+
+Windows 使用 `python -X utf8 scripts/projects.py auto-open on`。启用后，Agent 在首条用户消息写入时打开一次 `codex://threads/<会话ID>`。需本机已为 Codex 注册此链接。macOS 使用 `open -g` 尽量保持当前窗口焦点，桌面端仍可能切换当前聊天。续聊不会自动打开或改名。手机不能更改此开关。
+
+- 新会话使用提示词首行的前 48 个字符作为标题。支持 `project/list` 的版本在项目根目录唯一匹配时关联并校验项目 ID。旧版（包括 0.147.0）和没有唯一匹配的目录沿用工作目录。插件不会创建桌面项目或改写 Codex 数据库。
+- 若桌面端与 Agent 连接同一服务，可收到会话、标题和状态事件。macOS 和 Linux 可在运行 Agent 的 Python 环境安装可选依赖 `python3 -m pip install websocket-client`，Agent 优先连接当前 Codex 主目录下已有的本机控制套接字。使用独立 stdio 服务的桌面端收不到另一服务的广播。Windows、缺少依赖或未找到共享服务时使用独立连接，建议需要立即查看的用户开启自动打开。
+- 共享连接在收到回合 ID 后断开时，Agent 尝试按原回合查询结果。执行状态不明时不自动重发。启动脚本会对异常退出做有限次数的退避重启。0.6.1 升级到本版时需在旧任务完成后停止旧 Agent 并启动新版本。此后原地更新或新版本启动后，旧 Agent 会等已领取的任务结束再交接。
+- 项目任务运行时，每轮心跳可附带任务编号、执行阶段和已用秒数。进度字段不含命令、提示词和中间输出。小程序与服务端升级后可在任务列表及续聊详情查看。
+
 ## 旧版整机连接兼容说明
 
 只需要配置一个变量。推荐将变量放入插件运行环境中：

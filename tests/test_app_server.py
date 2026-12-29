@@ -25,6 +25,9 @@ def completed(status="completed", turn="turn"):
 class AppServerTests(unittest.TestCase):
     def setUp(self):
         self.cwd = Path.cwd()
+        socket = patch.object(server.desktop_sync, "control_socket", return_value=None)
+        self.socket = socket.start()
+        self.addCleanup(socket.stop)
         self.prompt = '--测试 "$(echo hi)"\n第二行'
         self.responses = [
             {"id": 1, "result": {}},
@@ -37,7 +40,11 @@ class AppServerTests(unittest.TestCase):
         with patch("subprocess.Popen") as popen:
             process = popen.return_value.__enter__.return_value
             process.stdin = io.StringIO()
-            process.stdout = io.StringIO("".join(json.dumps(e) + "\n" for e in self.responses + events))
+            responses = self.responses.copy()
+            if not session:
+                responses.insert(1, {"id": 10, "error": {"code": -32601}})
+                responses.insert(-1, {"id": 4, "result": {}})
+            process.stdout = io.StringIO("".join(json.dumps(e) + "\n" for e in responses + events))
             try:
                 return server.run_turn(["codex"], self.cwd, self.prompt, session, "test")
             finally:
@@ -57,8 +64,9 @@ class AppServerTests(unittest.TestCase):
         for name in ("CODEX_NOTIFY_WEBHOOK_URL", "CODEX_REMOTE_RESUME_REQUEST_ID", "CODEX_THREAD_ID"):
             self.assertNotIn(name, self.launch.kwargs["env"])
         self.assertEqual([r["method"] for r in self.requests],
-                         ["initialize", "initialized", "thread/start", "turn/start"])
-        self.assertEqual(self.requests[2]["params"], {
+                         ["initialize", "initialized", "project/list", "thread/start", "thread/name/set", "turn/start"])
+        self.assertEqual(self.requests[4]["params"]["name"], self.prompt.splitlines()[0])
+        self.assertEqual(self.requests[3]["params"], {
             "cwd": str(self.cwd), "sandbox": "workspace-write", "approvalPolicy": "never",
             "threadSource": "user", "ephemeral": False,
         })

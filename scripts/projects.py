@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import desktop_sync
 import json
 import os
 import re
@@ -35,6 +36,8 @@ def load():
     tokens = set()
     for item in records:
         root = Path(item["path"])
+        if os.name == "nt" and root.is_absolute():
+            root = Path(desktop_sync.windows_path(root))
         token = token_of(item["webhook"])
         if not isinstance(item.get("remote"), bool):
             raise ValueError("缺少项目权限配置")
@@ -48,7 +51,7 @@ def load():
 def match(routes, cwd):
     if not cwd or not Path(cwd).is_absolute():
         raise ValueError("无法确定任务目录，已跳过投递")
-    folder = Path(cwd).resolve()
+    folder = desktop_sync.canonical(cwd)
     for parent in (folder, *folder.parents):
         if parent in routes:
             return routes[parent]
@@ -90,7 +93,7 @@ def pair_machine(args):
 
 def main():
     parser = argparse.ArgumentParser(description="绑定、列出或解除本机 Codex 项目")
-    parser.add_argument("action", choices=["qr", "bind", "list", "unbind"])
+    parser.add_argument("action", choices=["qr", "bind", "list", "unbind", "auto-open"])
     parser.add_argument("directory", nargs="?", default=".")
     parser.add_argument("--replace", action="store_true", help="确认替换原绑定")
     modes = parser.add_mutually_exclusive_group()
@@ -106,8 +109,16 @@ def main():
         if args.directory != ".":
             parser.error("整机连接不能同时指定项目目录")
         return pair_machine(args)
+    if args.action == "auto-open":
+        if args.directory not in ("on", "off"):
+            parser.error("使用 auto-open on 或 auto-open off")
+        path = desktop_sync.setting()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(args.directory, encoding="utf-8")
+        print("新会话自动打开已" + ("开启" if args.directory == "on" else "关闭"))
+        return
     routes = load()
-    root = Path(args.directory).expanduser().resolve()
+    root = desktop_sync.canonical(Path(args.directory).expanduser())
     if args.action == "list":
         for directory, item in routes.items():
             print(directory, token_of(item["webhook"])[:8] + "…", "允许远程" if item["remote"] else "仅通知")

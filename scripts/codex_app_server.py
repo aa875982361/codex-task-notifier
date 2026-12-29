@@ -1,4 +1,4 @@
-"""One persistent Codex conversation turn over a private app-server stdio connection."""
+"""One persistent Codex conversation turn over a local app-server connection."""
 from __future__ import annotations
 
 import json
@@ -7,6 +7,10 @@ from pathlib import Path
 import signal
 import subprocess
 import threading
+import time
+import sys
+
+import desktop_sync
 
 
 class TurnError(Exception):
@@ -21,67 +25,186 @@ def _answer_text(item):
     return ""
 
 
-def _run_turn(process, cwd, prompt, session, version):
-    def send(message):
-        process.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
-        process.stdin.flush()
+class Stdio:
+    def __init__(self, process):
+        self.process = process
 
-    def receive():
-        line = process.stdout.readline()
+    def send(self, line):
+        self.process.stdin.write(line + "\n")
+        self.process.stdin.flush()
+
+    def receive(self):
+        return self.process.stdout.readline()
+
+
+class Client:
+    def __init__(self, transport, version):
+        self.transport = transport
+        self.info = self.request(1, "initialize", {
+            "clientInfo": {"name": "codex-task-notifier", "version": version},
+            "capabilities": {"experimentalApi": True},
+        })
+        self.send({"method": "initialized"})
+
+    def send(self, message):
+        self.transport.send(json.dumps(message, ensure_ascii=False))
+
+    def receive(self):
+        line = self.transport.receive()
         if not line:
-            raise TurnError("Codex 连接中断，请检查本机 CLI 版本与登录状态")
+            raise ConnectionError("Codex 连接中断")
         event = json.loads(line)
         if "id" in event and "method" in event:
-            # No interactive client is present to grant permissions or answer questions.
             raise TurnError("Codex 需要交互确认，请在电脑上查看会话")
         return event
 
-    def request(number, method, params):
-        send({"id": number, "method": method, "params": params})
+    def request(self, number, method, params, optional=False):
+        self.send({"id": number, "method": method, "params": params})
         while True:
-            event = receive()
-            if event.get("id") == number:
-                if "error" in event:
-                    raise TurnError(f"Codex {method} 失败，请检查本机会话、登录与 CLI 版本")
-                return event["result"]
+            event = self.receive()
+            if event.get("id") != number:
+                continue
+            if "error" in event:
+                if optional:
+                    return None
+                raise TurnError(f"Codex {method} 失败，请检查本机会话、登录与 CLI 版本")
+            return event["result"]
 
-    request(1, "initialize", {
-        "clientInfo": {"name": "codex-task-notifier", "version": version},
-        "capabilities": {"experimentalApi": True},
-    })
-    send({"method": "initialized"})
-    options = {"cwd": str(cwd), "sandbox": "workspace-write", "approvalPolicy": "never"}
-    if session:
-        result = request(2, "thread/resume", dict(options, threadId=session, excludeTurns=True))
-    else:
-        result = request(2, "thread/start", dict(options, threadSource="user", ephemeral=False))
-    thread_id = result["thread"]["id"]
-    if not thread_id or (session and thread_id != session) or Path(result["cwd"]).resolve() != cwd.resolve():
-        raise TurnError("会话或项目目录不匹配", "wrong_session")
 
-    turn_id = request(3, "turn/start", {
-        "threadId": thread_id, "input": [{"type": "text", "text": prompt}],
-    })["turn"]["id"]
+def _finished(thread_id, turn, answer=""):
+    if turn["status"] != "completed":
+        raise TurnError("Codex 执行失败或已中断，请在电脑上查看会话")
+    for item in turn.get("items", []):
+        answer = _answer_text(item) or answer
+    if not answer:
+        raise TurnError("Codex 未返回最终答复", "missing_result")
+    return thread_id, answer
+
+
+def _wait(client, thread_id, turn_id, progress, open_new):
     answer = ""
     while True:
-        event = receive()
+        event = client.receive()
         params = event.get("params") or {}
         if params.get("threadId") != thread_id:
             continue
-        if event.get("method") == "item/completed" and params.get("turnId") == turn_id:
-            answer = _answer_text(params["item"]) or answer
-        if event.get("method") == "turn/completed" and params["turn"]["id"] == turn_id:
-            turn = params["turn"]
-            if turn["status"] != "completed":
-                raise TurnError("Codex 执行失败或已中断，请在电脑上查看会话")
-            for item in turn.get("items", []):
+        method = event.get("method")
+        if method in ("turn/started", "turn/completed") and params["turn"]["id"] == turn_id:
+            if method == "turn/completed":
+                if open_new and params["turn"]["status"] == "completed":
+                    desktop_sync.open_thread(thread_id)
+                return _finished(thread_id, params["turn"], answer)
+            progress("thinking")
+        if method in ("item/started", "item/completed") and params.get("turnId") == turn_id:
+            item = params["item"]
+            if method == "item/completed":
+                # turn/start can acknowledge before the first prompt is indexed.
+                if open_new and item["type"] == "userMessage":
+                    desktop_sync.open_thread(thread_id)
+                    open_new = False
                 answer = _answer_text(item) or answer
-            if not answer:
-                raise TurnError("Codex 未返回最终答复", "missing_result")
-            return thread_id, answer
+            if item["type"] in ("commandExecution", "fileChange", "mcpToolCall", "webSearch"):
+                progress("working" if method == "item/started" else "thinking")
+            elif item["type"] == "agentMessage" and item.get("phase") == "final_answer":
+                progress("answering")
 
 
-def run_turn(command, cwd, prompt, session, version, timeout=3540):
+def _run_turn(client, cwd, prompt, session, progress, shared=False):
+    options = {"cwd": str(cwd), "sandbox": "workspace-write", "approvalPolicy": "never"}
+    if shared:
+        options["config"] = {"features.hooks": False}
+        if session:
+            current = client.request(6, "thread/read", {"threadId": session})["thread"]
+            if current["id"] != session or desktop_sync.canonical(current["cwd"]) != cwd:
+                raise TurnError("会话或项目目录不匹配", "wrong_session")
+            if current.get("status", {}).get("type") == "active":
+                raise TurnError("原会话正在执行，请完成后再继续")
+    if session:
+        result = client.request(2, "thread/resume", dict(options, threadId=session, excludeTurns=True))
+    else:
+        project = desktop_sync.project_id(client.request, cwd)
+        if project:
+            options["projectId"] = project
+        result = client.request(2, "thread/start", dict(options, threadSource="user", ephemeral=False))
+    thread = result["thread"]
+    thread_id = thread["id"]
+    if (not thread_id or (session and thread_id != session)
+            or desktop_sync.canonical(result["cwd"]) != cwd
+            or (options.get("projectId") and thread.get("projectId") != options["projectId"])):
+        raise TurnError("会话或项目目录不匹配", "wrong_session")
+    if shared and (result["sandbox"]["type"] != "workspaceWrite" or result["approvalPolicy"] != "never"):
+        raise TurnError("共享会话的执行权限不匹配，未发送任务")
+    if not session and not thread.get("name"):
+        title = " ".join(prompt.strip().splitlines()[0].split())[:48]
+        client.request(4, "thread/name/set", {"threadId": thread_id, "name": title}, optional=True)
+    turn_id = client.request(3, "turn/start", {
+        "threadId": thread_id, "input": [{"type": "text", "text": prompt}],
+    })["turn"]["id"]
+    progress("thinking")
+    return thread_id, turn_id
+
+
+def _connect(path, version, deadline):
+    transport = desktop_sync.SharedConnection(path, min(deadline, time.monotonic() + 3))
+    try:
+        client = Client(transport, version)
+        if Path(client.info["codexHome"]).resolve() != path.parent.parent:
+            raise ConnectionError("Codex 主目录不一致")
+        transport.deadline = deadline
+        return client
+    except Exception:
+        transport.close()
+        raise
+
+
+def _recover(path, version, deadline, thread_id, turn_id):
+    # A lost connection is never a reason to resubmit a prompt.
+    for delay in (1, 2, 4):
+        if time.monotonic() + delay >= deadline:
+            break
+        time.sleep(delay)
+        try:
+            client = _connect(path, version, deadline)
+            try:
+                while time.monotonic() < deadline:
+                    result = client.request(5, "thread/turns/list", {
+                        "threadId": thread_id, "itemsView": "full", "limit": 5,
+                    })
+                    turn = next((item for item in result["data"] if item["id"] == turn_id), None)
+                    if not turn:
+                        break
+                    if turn["status"] != "inProgress":
+                        return _finished(thread_id, turn)
+                    time.sleep(2)
+            finally:
+                client.transport.close()
+        except OSError:
+            continue
+    raise TurnError("连接中断，请在电脑上核对原会话，未重复提交")
+
+
+def run_turn(command, cwd, prompt, session, version, timeout=3540, progress=lambda phase: None):
+    cwd = desktop_sync.canonical(cwd)
+    path = desktop_sync.control_socket()
+    if path:
+        deadline = time.monotonic() + timeout
+        try:
+            client = _connect(path, version, deadline)
+        except Exception:
+            # Only fall back before sending any mutating RPC.
+            print("共享服务不可用，使用独立 Codex 连接。", file=sys.stderr)
+        else:
+            try:
+                ids = _run_turn(client, cwd, prompt, session, progress, shared=True)
+                try:
+                    return _wait(client, *ids, progress, open_new=not session)
+                except OSError:
+                    progress("reconnecting")
+                    return _recover(path, version, deadline, *ids)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                raise TurnError("共享服务连接异常，请核对本机会话，未重复提交") from error
+            finally:
+                client.transport.close()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CODEX_NOTIFY_", "CODEX_REMOTE_"))}
     for name in ("CODEX_SESSION_ID", "CODEX_THREAD_ID", "CODEX_TOOL_CALL_ID", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE"):
         env.pop(name, None)
@@ -112,7 +235,9 @@ def run_turn(command, cwd, prompt, session, version, timeout=3540):
         timer = threading.Timer(timeout, expire)
         timer.start()
         try:
-            return _run_turn(process, cwd, prompt, session, version)
+            client = Client(Stdio(process), version)
+            ids = _run_turn(client, cwd, prompt, session, progress)
+            return _wait(client, *ids, progress, open_new=not session)
         except (TurnError, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             if timed_out.is_set():
                 raise TurnError("Codex 执行超时", "execution_timeout") from error
