@@ -11,6 +11,11 @@ if [ -f "$HOME/.codex/codex-task-projects.json" ]; then
     exit 0
 fi
 
+# Optional for machine-wide connections. Retain the curl fallback on older hosts.
+if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null; then
+    exec python3 "$(dirname "$0")/webhook_notify.py" --native
+fi
+
 plugin_name='codex-task-notifier'
 event_file=''
 

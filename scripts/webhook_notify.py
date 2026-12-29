@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import projects
+import task_media
 import hashlib
 import json
 import os
@@ -111,6 +112,16 @@ def make_payload(event: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def post_json(url: str, payload: Mapping[str, Any], timeout: float = 7, request_id: str = "") -> int:
+    try:
+        files = task_media.collect(url, payload)
+    except Exception:
+        files = []
+    if files:
+        payload = {**payload, "task_media": [{"name": f["name"], "size": f["size"]} for f in files]}
+        if os.environ.get("CODEX_NOTIFY_PUBLIC_IMAGES") != "0" and any(task_media.is_image(f) for f in files):
+            payload["task_media_public_images"] = True
+        if os.environ.get("CODEX_NOTIFY_PUBLIC_VIDEOS") != "0" and any(not task_media.is_image(f) for f in files):
+            payload["task_media_public_videos"] = True
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     headers = {
         "Content-Type": "application/json; charset=utf-8",
@@ -138,9 +149,24 @@ def post_json(url: str, payload: Mapping[str, Any], timeout: float = 7, request_
     )
     with urlopen(request, timeout=timeout) as response:
         status = int(response.status)
-        response.read(1024)
+        reply = response.read(4096)
     if status < 200 or status >= 300:
         raise RuntimeError(f"webhook returned HTTP {status}")
+    if files:
+        try:
+            ack = json.loads(reply)
+            if ack.get("media_upload") is True:
+                if ack.get("media_provider") == "minimax":
+                    # Older servers only allocate slots for public images.
+                    images = payload.get("task_media_public_images") is True
+                    videos = payload.get("task_media_public_videos") is True and ack.get("media_public_videos") is True
+                    files = [{**f, "minimax": True} for f in files if (images if task_media.is_image(f) else videos)]
+                if files:
+                    task_media.start(url, ack["task_id"], files)
+            else:
+                log_delivery("media_skipped", payload, "Server did not enable media uploads")
+        except Exception:
+            log_delivery("media_skipped", payload, "Media worker could not start")
     return status
 
 

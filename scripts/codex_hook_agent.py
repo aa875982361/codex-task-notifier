@@ -20,7 +20,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-AGENT_VERSION = "0.6.1"
+AGENT_VERSION = "0.7.0"
 
 
 def acquire_single_instance_lock():
