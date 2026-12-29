@@ -66,15 +66,46 @@ def save(routes):
     os.replace(stream.name, path)
 
 
+def pair_machine(args):
+    import pair_project
+    from webhook_notify import configured_url
+    path = registry().parent / "codex-task-notifier.url"
+    if os.environ.get("CODEX_NOTIFY_WEBHOOK_URL") or os.environ.get("CODEX_NOTIFY_URL_FILE"):
+        raise ValueError("已有环境变量指定整机连接，请先检查原连接")
+    previous = path.read_bytes() if path.exists() else None
+    if configured_url() and not args.replace:
+        raise ValueError("该电脑已有默认连接，如需替换请确认后使用 --replace")
+    mode = args.mode or pair_project.choose_mode()
+    url, remote = pair_project.invite(None, args.api or pair_project.DEFAULT_API, mode, not args.no_open, machine=True)
+    if (path.read_bytes() if path.exists() else None) != previous:
+        raise ValueError("等待扫码期间整机连接发生变化，已停止替换")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+        stream.write(url + "\n")
+    os.replace(stream.name, path)
+    if remote:
+        pair_project.start_agent()
+    print("已绑定整机默认通知，单独绑定的项目仍使用原连接。")
+
+
 def main():
     parser = argparse.ArgumentParser(description="绑定、列出或解除本机 Codex 项目")
     parser.add_argument("action", choices=["qr", "bind", "list", "unbind"])
     parser.add_argument("directory", nargs="?", default=".")
     parser.add_argument("--replace", action="store_true", help="确认替换原绑定")
-    parser.add_argument("--notify-only", action="store_true", help="二维码仅允许通知")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--mode", choices=["remote", "notify", "private"], help="远程任务、仅通知或隐私通知")
+    modes.add_argument("--notify-only", dest="mode", action="store_const", const="notify", help="仅通知")
+    parser.add_argument("--machine", action="store_true", help="仅在明确需要整机默认连接时使用")
     parser.add_argument("--no-open", action="store_true", help="只输出二维码图片路径")
     parser.add_argument("--api", default=os.environ.get("CODEX_PROJECT_API"), help="通知服务地址，含 /notifications/v1")
     args = parser.parse_args()
+    if (args.mode or args.machine) and args.action != "qr":
+        parser.error("绑定模式只用于 qr")
+    if args.machine:
+        if args.directory != ".":
+            parser.error("整机连接不能同时指定项目目录")
+        return pair_machine(args)
     routes = load()
     root = Path(args.directory).expanduser().resolve()
     if args.action == "list":
@@ -95,7 +126,7 @@ def main():
         if original and not args.replace:
             raise ValueError("该目录已绑定，请使用 --replace 确认替换")
         url, remote = pair_project.invite(root, args.api or pair_project.DEFAULT_API,
-                                          not args.notify_only, not args.no_open)
+                                          args.mode or pair_project.choose_mode(), not args.no_open)
         routes = load()
         if routes.get(root) != original:
             raise ValueError("等待扫码期间绑定发生变化，请检查本地项目列表")
@@ -103,7 +134,7 @@ def main():
         line = getpass.getpass("请粘贴小程序的项目配置：") if sys.stdin.isatty() else sys.stdin.readline()
         prefix, _, value = line.strip().partition("=")
         if prefix not in ("CODEX_PROJECT_WEBHOOK_URL", "CODEX_PROJECT_NOTIFY_URL"):
-            raise ValueError("请在小程序选择「项目文件夹」并复制专属配置")
+            raise ValueError("请使用 qr 扫码绑定，bind 仅兼容旧版配置")
         url = json.loads(value).rstrip("/")
         remote = prefix == "CODEX_PROJECT_WEBHOOK_URL" and not url.endswith("/private")
     token = token_of(url)

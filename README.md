@@ -2,43 +2,45 @@
 
 Codex Task Notifier 是一个面向 Codex 的任务完成通知 Hook 插件。Codex 编程任务结束后，它会通过 Webhook 将结果发送到微信小程序，让你离开电脑时也能及时收到 **Codex 任务微信通知**，不必反复切回窗口查看任务是否完成。
 
-## 功能特点
+## 让 Codex 安装并绑定
 
-- **微信接收 Codex 任务通知**：任务完成后，通过微信小程序查看通知和任务结果。
-- **支持远程继续任务**：可选开启远程操作，在小程序中授权后继续本机 Codex 会话。
-- **避免过期提醒**：继续在同一会话输入时，自动取消尚未发送的上一条提醒。
-- **隐私模式**：可只上报完成状态，不发送任务内容、工作目录、模型或回合 ID。
-- **跨平台**：未启用项目绑定时，默认通知 Hook 支持 macOS、Linux 和 Windows，不依赖 Python、Node 或 `jq`。
+在要绑定的项目里，把下面这句话发给 Codex。
 
-适合正在寻找 **Codex 微信通知**、**Codex 任务完成提醒**、**Codex Hook 通知** 或 **Codex 远程操作** 工具的用户。
+> 请按 https://github.com/aa875982361/codex-task-notifier 的说明安装或更新微信任务插件，先问我当前项目要用哪种模式，再生成小程序绑定二维码并等待扫码。
 
-## 微信小程序
+### 给执行安装的 Codex
 
-微信扫码使用小程序 **code任务x助手**，生成专属 Webhook 配置并接收 Codex 任务通知：
-
-<p align="center">
-  <img src="docs/images/code-task-x-assistant-miniprogram.jpg" width="280" alt="code任务x助手小程序码 - Codex 任务微信通知">
-</p>
-
-## 工作原理
-
-每个主任务回合结束时，插件监听 `Stop` 事件；用户在同一会话继续输入时，插件监听 `UserPromptSubmit` 事件并取消尚未发送的旧提醒。邮件等下游通知由服务器统一分发。一个账号可以生成多份配置，每份配置只应放在一台电脑上。
-
-## 小程序扫码绑定项目（0.5.0）
-
-先升级测试服务和体验版。电脑上启用本版插件，安装 Python 3.9+。远程新建和继续项目任务还需要已登录的 Codex CLI，本地测试版本为 0.173.0。请先退出旧版 Agent，避免旧进程占用单实例锁。
-
-1. 在目标文件夹告诉 Codex「为当前项目生成小程序绑定二维码」。也可以在插件目录直接运行下面的命令，把示例目录换成自己的项目路径。
-2. 电脑会打开二维码图片，保留终端窗口。接收人在「code任务x助手」首页点「扫码绑定」，扫描后确认项目名并选择权限。需要新建任务时选择「接收通知并允许远程任务」。手机订阅微信提醒仍需允许通知并有剩余次数。
-3. 确认后插件自动保存本机映射，远程模式还会启动 Agent。小程序可以切换项目、新建任务、查看列表、继续已有任务。二维码 5 分钟内有效，使用一次即失效，图片会在电脑收到绑定结果或超时后删除。
+1. 记住用户当前项目的绝对路径。先检查 `codex plugin list --json` 和 Python 3.9+。已有可用的 0.6.0 或更新版本时直接复用。已有其他来源的同名插件时更新原来源，避免启用两份 Hook。保留用户已有连接，不打印令牌或配置文件。
+2. 首次安装使用下面的命令。已添加本仓库的插件市场时，将第一条替换为 `codex plugin marketplace upgrade codex-wechat`。使用第二条命令返回的 `installedPath` 找到 `scripts/projects.py`。如 Codex 提示需要信任 Hook，请让用户在 Codex 中审查并确认。
+3. 在 Codex 对话中请用户选择下表中的一种模式。用户已经明确指定时沿用该选择。未选择时不要代选，尤其不要自动开启远程操作。默认仅绑定当前项目和子目录，只有用户明确要求整机默认连接时才用 `--machine`。
+4. 用下方对应模式的命令生成二维码，向用户展示图片，保持命令运行并等待扫码结果。以实际安装路径和之前记下的项目路径替换示例。不要把仓库或插件目录误当成用户的项目。不要在用户未确认时替换已有绑定。
 
 ```sh
-python3 scripts/projects.py qr "/Users/me/work/shop"
-python3 scripts/projects.py qr "/Users/me/work/video" --notify-only
-python3 scripts/projects.py list
+codex plugin marketplace add aa875982361/codex-task-notifier
+codex plugin add codex-task-notifier@codex-wechat --json
 ```
 
-Windows 使用 `python -X utf8 scripts/projects.py qr "D:\work\shop"`。不想自动打开图片时加 `--no-open`，终端会显示图片路径。用 `--notify-only` 可限制手机只能选择结果通知或隐私通知。二维码只包含临时配对码，电脑仅向服务端传递目录名，不发送完整路径。普通任务完成后仍会按原配置上传工作目录和结果。
+| 电脑端选择 | 参数 | 微信端可用功能 |
+| --- | --- | --- |
+| 通知并允许远程任务 | `--mode remote` | 查看结果、在绑定项目新建任务、继续原会话。可修改文件和执行命令，只授权给可信用户。 |
+| 仅通知 | `--mode notify` | 接收任务提醒和结果，不能下达任务。 |
+| 隐私通知 | `--mode private` | 仅接收完成提醒，不上传结果、目录和模型。 |
+
+```sh
+python3 "<installedPath>/scripts/projects.py" qr "/绝对路径/目标项目" --mode notify
+```
+
+在 Windows 上用 `python -X utf8` 代替 `python3`。交互式终端省略 `--mode` 时显示菜单。没有图形界面时加 `--no-open`，向用户展示命令输出路径对应的 PNG 图片。整机模式省略目录，改用 `qr --machine --mode notify` 并按用户选择替换模式。整机连接只覆盖未单独绑定的目录，允许远程时只能继续已有任务。项目远程任务需要已登录的 Codex CLI。
+
+### 微信端确认
+
+打开 **code任务x助手** 支持电脑选模式的版本，登录后点「扫码绑定」。核对名称和权限，确认绑定即可。二维码有效期为 5 分钟，只能使用一次。电脑收到结果后自动保存连接并删除临时图片，远程模式会启动 Agent。若需微信提醒，请允许通知并保留订阅次数。无需在小程序填写配置或复制 Webhook。
+
+<p align="center">
+  <img src="docs/images/code-task-x-assistant-miniprogram.jpg" width="280" alt="code任务x助手小程序码">
+</p>
+
+## 使用与兼容性
 
 当前版本默认连接测试服务。自建服务请通过 `--api` 或 `CODEX_PROJECT_API` 填写与小程序匹配的完整通知 API 地址（以 `/notifications/v1` 结尾）。旧版已绑定项目继续生效，旧版配置行仍可通过 `bind` 导入。
 
@@ -48,7 +50,7 @@ Windows 使用 `python -X utf8 scripts/projects.py qr "D:\work\shop"`。不想�
 - 同一项目按顺序执行，不同项目可以并行。远程项目任务通过 `codex exec` 或 `codex exec resume` 运行，禁用此次 CLI 的 hooks，由 Agent 单独回传最终答复。关闭远程操作后停止领取新任务，已启动的进程可能继续执行。
 - 本版使用 `workspace-write` 并校验启动目录。目录路由无法隔离整台电脑的读取权限、历史会话、凭证或外部工具。只向可信用户开放远程操作。
 
-## 默认机器配置
+## 旧版整机连接兼容说明
 
 只需要配置一个变量。推荐将变量放入插件运行环境中：
 
@@ -78,7 +80,7 @@ Linux 若未包含 `curl` 或隐私模式所需的 SHA-256 工具，需要由系
 `CODEX_NOTIFY_WEBHOOK_URL` 优先级更高。事件类型由插件默认发送为
 `codex.task.completed`，无需额外声明。配置值包含用户专属 Token，请勿公开分享。
 
-生成 Hook 配置时可以选择两种模式：
+旧版整机地址区分两种内容模式。
 
 - 普通模式（默认）：Webhook 地址以 Token 结尾，上传 Codex 提供的 Stop Hook JSON，服务端可以展示任务结果。
 - 隐私模式：Webhook 地址以 `/private` 结尾。插件在本机丢弃任务内容，只上传会话 ID、匿名投递 ID、完成时间和隐私标记。会话 ID 仅用于取消同一会话的待发送提醒。
@@ -87,9 +89,9 @@ Linux 若未包含 `curl` 或隐私模式所需的 SHA-256 工具，需要由系
 
 ## 可选远程操作
 
-新建普通模式配置时可以选择“仅任务通知”或“通知并允许远程操作 Codex”。默认仅通知，不需要安装或启动任何本地常驻程序。隐私模式固定为仅通知，因为服务端没有任务结果和工作目录，无法可靠继续任务。
+电脑选择“仅通知”时，不需要启动本地常驻程序。隐私模式固定为仅通知，因为服务端没有任务结果和工作目录，无法可靠继续任务。
 
-只有用户在小程序中明确授权远程操作后，Agent 才会成功建立连接。启用本插件后，
+在 Codex 中选择远程任务并在小程序确认绑定后，Agent 才会建立连接。启用本插件后，
 Codex 在首次启动或恢复会话时会自动在后台启动 Agent，无需用户每次手动打开窗口。
 Agent 不会安装为系统服务，也不会设置开机启动；只有 Codex 启动过后才会在本次
 登录期间驻留。多个 Codex 任务共用同一个 Agent 进程。macOS 参考 Agent 需要本机

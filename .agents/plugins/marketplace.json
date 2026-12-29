@@ -1,0 +1,12 @@
+{
+  "name": "codex-wechat",
+  "interface": { "displayName": "Codex 微信任务" },
+  "plugins": [
+    {
+      "name": "codex-task-notifier",
+      "source": { "source": "local", "path": "./" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}

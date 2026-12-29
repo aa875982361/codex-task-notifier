@@ -107,12 +107,12 @@ class ProjectTests(unittest.TestCase):
     def test_qr_waits_for_phone_and_retains_other_projects(self):
         import pair_project
         token = "q" * 43
-        response = {"qr": "data:image/png;base64,aW1hZ2U=", "token": token, "expires_in": 300}
+        response = {"qr": "data:image/png;base64,aW1hZ2U=", "token": token, "expires_in": 300, "mode": "remote", "scope": "project"}
         with patch.object(pair_project, "post", side_effect=[response, None, {"privacy_mode": False, "remote_control_enabled": True}]) as post, \
                 patch.object(pair_project, "start_agent") as agent_start, patch.object(pair_project.time, "sleep"), \
-                patch("sys.argv", ["projects.py", "qr", str(self.child), "--no-open"]), patch("builtins.print"):
+                patch("sys.argv", ["projects.py", "qr", str(self.child), "--mode", "remote", "--no-open"]), patch("builtins.print"):
             projects.main()
-            self.assertEqual(post.call_args_list[0].args[1], {"name": "child", "allow_remote": True})
+            self.assertEqual(post.call_args_list[0].args[1], {"name": "child", "mode": "remote", "scope": "project"})
             self.assertEqual(post.call_args.args[2], token)
             agent_start.assert_called_once()
         routes = projects.load()
@@ -124,8 +124,46 @@ class ProjectTests(unittest.TestCase):
     def test_expired_qr_does_not_replace_previous_binding(self):
         import pair_project
         before = projects.load()
-        with patch.object(pair_project, "post", return_value={"token": "q" * 43, "qr": "data:image/png;base64,aW1hZ2U=", "expires_in": 0}), \
-                patch("sys.argv", ["projects.py", "qr", str(self.shop), "--replace", "--no-open"]), patch("builtins.print"):
+        with patch.object(pair_project, "post", return_value={"token": "q" * 43, "qr": "data:image/png;base64,aW1hZ2U=", "expires_in": 0, "mode": "remote", "scope": "project"}), \
+                patch("sys.argv", ["projects.py", "qr", str(self.shop), "--replace", "--mode", "remote", "--no-open"]), patch("builtins.print"):
             with self.assertRaisesRegex(ValueError, "过期"):
+                projects.main()
+        self.assertEqual(projects.load(), before)
+
+    def test_noninteractive_qr_requires_an_explicit_choice(self):
+        import pair_project
+        with patch.object(pair_project, "post") as post, patch("sys.stdin.isatty", return_value=False), \
+                patch("sys.argv", ["projects.py", "qr", str(self.child)]):
+            with self.assertRaisesRegex(ValueError, "选择"):
+                projects.main()
+            post.assert_not_called()
+
+    def test_desktop_choices_and_mismatched_confirmation(self):
+        import pair_project
+        for i, mode in enumerate(["remote", "notify", "private"], 1):
+            with patch("sys.stdin.isatty", return_value=True), patch("builtins.input", return_value=str(i)), patch("builtins.print"):
+                self.assertEqual(pair_project.choose_mode(), mode)
+        response = {"qr": "data:image/png;base64,aW1hZ2U=", "token": "z" * 43, "expires_in": 300, "mode": "private", "scope": "project"}
+        with patch.object(pair_project, "post", side_effect=[response, {"privacy_mode": False, "remote_control_enabled": True}]), \
+                patch.object(pair_project.time, "sleep"), patch("builtins.print"), \
+                patch("sys.argv", ["projects.py", "qr", str(self.child), "--mode", "private", "--no-open"]):
+            with self.assertRaisesRegex(ValueError, "不一致"):
+                projects.main()
+        self.assertNotIn(self.child, projects.load())
+
+    def test_machine_qr_preserves_projects_and_does_not_enable_remote(self):
+        import pair_project
+        before = projects.load()
+        path = self.home / ".codex" / "codex-task-notifier.url"
+        with patch.dict(os.environ, CODEX_NOTIFY_WEBHOOK_URL="", CODEX_NOTIFY_URL_FILE=""), \
+                patch.object(webhook, "DEFAULT_URL_FILE", path), patch("builtins.print"), \
+                patch.object(pair_project, "invite", return_value=("https://example.test/hooks/codex/default/private", False)) as invite, \
+                patch.object(pair_project, "start_agent") as start, \
+                patch("sys.argv", ["projects.py", "qr", "--machine", "--mode", "private", "--no-open"]):
+            projects.main()
+            invite.assert_called_once_with(None, pair_project.DEFAULT_API, "private", False, machine=True)
+            self.assertTrue(webhook.configured_url().endswith("/private"))
+            start.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "已有默认连接"):
                 projects.main()
         self.assertEqual(projects.load(), before)
