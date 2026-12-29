@@ -68,9 +68,12 @@ def save(routes):
 
 def main():
     parser = argparse.ArgumentParser(description="绑定、列出或解除本机 Codex 项目")
-    parser.add_argument("action", choices=["bind", "list", "unbind"])
+    parser.add_argument("action", choices=["qr", "bind", "list", "unbind"])
     parser.add_argument("directory", nargs="?", default=".")
     parser.add_argument("--replace", action="store_true", help="确认替换原绑定")
+    parser.add_argument("--notify-only", action="store_true", help="二维码仅允许通知")
+    parser.add_argument("--no-open", action="store_true", help="只输出二维码图片路径")
+    parser.add_argument("--api", default=os.environ.get("CODEX_PROJECT_API"), help="通知服务地址，含 /notifications/v1")
     args = parser.parse_args()
     routes = load()
     root = Path(args.directory).expanduser().resolve()
@@ -86,11 +89,23 @@ def main():
         return
     if not root.is_dir() or root == root.parent:
         raise ValueError("请选择有效的项目目录")
-    line = getpass.getpass("请粘贴小程序的项目配置：") if sys.stdin.isatty() else sys.stdin.readline()
-    prefix, _, value = line.strip().partition("=")
-    if prefix not in ("CODEX_PROJECT_WEBHOOK_URL", "CODEX_PROJECT_NOTIFY_URL"):
-        raise ValueError("请在小程序选择「项目文件夹」并复制专属配置")
-    url = json.loads(value).rstrip("/")
+    if args.action == "qr":
+        import pair_project
+        original = routes.get(root)
+        if original and not args.replace:
+            raise ValueError("该目录已绑定，请使用 --replace 确认替换")
+        url, remote = pair_project.invite(root, args.api or pair_project.DEFAULT_API,
+                                          not args.notify_only, not args.no_open)
+        routes = load()
+        if routes.get(root) != original:
+            raise ValueError("等待扫码期间绑定发生变化，请检查本地项目列表")
+    else:
+        line = getpass.getpass("请粘贴小程序的项目配置：") if sys.stdin.isatty() else sys.stdin.readline()
+        prefix, _, value = line.strip().partition("=")
+        if prefix not in ("CODEX_PROJECT_WEBHOOK_URL", "CODEX_PROJECT_NOTIFY_URL"):
+            raise ValueError("请在小程序选择「项目文件夹」并复制专属配置")
+        url = json.loads(value).rstrip("/")
+        remote = prefix == "CODEX_PROJECT_WEBHOOK_URL" and not url.endswith("/private")
     token = token_of(url)
     from webhook_notify import configured_url
     default = configured_url()
@@ -104,9 +119,10 @@ def main():
             raise ValueError("此配置已使用，请为每个项目单独生成配置")
     if root in routes and not args.replace:
         raise ValueError("该目录已绑定，请使用 --replace 确认替换")
-    remote = prefix == "CODEX_PROJECT_WEBHOOK_URL" and not url.endswith("/private")
     routes[root] = {"path": str(root), "webhook": url, "binding": str(uuid.uuid4()), "remote": remote}
     save(routes)
+    if args.action == "qr" and remote:
+        pair_project.start_agent()
     print("已绑定", root, "及其子目录。", "允许远程操作，请保持新版 Agent 运行。" if remote else "仅接收通知。")
 
 

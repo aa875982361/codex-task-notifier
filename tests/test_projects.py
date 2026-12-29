@@ -103,3 +103,29 @@ class ProjectTests(unittest.TestCase):
         agent.execute_project(self.shop, route, dict(job, kind="resume", cwd=str(self.child), session_id="thread"))
         self.assertEqual(run.call_args.args[0][-3:], ["resume", "thread", "-"])
         self.assertEqual(post.call_count, 2)
+
+    def test_qr_waits_for_phone_and_retains_other_projects(self):
+        import pair_project
+        token = "q" * 43
+        response = {"qr": "data:image/png;base64,aW1hZ2U=", "token": token, "expires_in": 300}
+        with patch.object(pair_project, "post", side_effect=[response, None, {"privacy_mode": False, "remote_control_enabled": True}]) as post, \
+                patch.object(pair_project, "start_agent") as agent_start, patch.object(pair_project.time, "sleep"), \
+                patch("sys.argv", ["projects.py", "qr", str(self.child), "--no-open"]), patch("builtins.print"):
+            projects.main()
+            self.assertEqual(post.call_args_list[0].args[1], {"name": "child", "allow_remote": True})
+            self.assertEqual(post.call_args.args[2], token)
+            agent_start.assert_called_once()
+        routes = projects.load()
+        self.assertIn(self.shop, routes)
+        self.assertTrue(routes[self.child]["remote"])
+        self.assertTrue(routes[self.child]["webhook"].endswith("/" + token))
+        self.assertFalse(list(projects.registry().parent.glob("codex-pair-*.png")))
+
+    def test_expired_qr_does_not_replace_previous_binding(self):
+        import pair_project
+        before = projects.load()
+        with patch.object(pair_project, "post", return_value={"token": "q" * 43, "qr": "data:image/png;base64,aW1hZ2U=", "expires_in": 0}), \
+                patch("sys.argv", ["projects.py", "qr", str(self.shop), "--replace", "--no-open"]), patch("builtins.print"):
+            with self.assertRaisesRegex(ValueError, "过期"):
+                projects.main()
+        self.assertEqual(projects.load(), before)

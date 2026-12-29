@@ -24,26 +24,27 @@ Codex Task Notifier 是一个面向 Codex 的任务完成通知 Hook 插件。Co
 
 每个主任务回合结束时，插件监听 `Stop` 事件；用户在同一会话继续输入时，插件监听 `UserPromptSubmit` 事件并取消尚未发送的旧提醒。邮件等下游通知由服务器统一分发。一个账号可以生成多份配置，每份配置只应放在一台电脑上。
 
-## 按文件夹绑定微信用户（0.4.0）
+## 小程序扫码绑定项目（0.5.0）
 
-先升级通知服务和小程序。电脑上启用本版插件，安装 Python 3.9+。远程新建和继续项目任务还需要已登录的 Codex CLI，本地测试版本为 0.173.0。请先退出旧版 Agent，避免旧进程占用单实例锁。
+先升级测试服务和体验版。电脑上启用本版插件，安装 Python 3.9+。远程新建和继续项目任务还需要已登录的 Codex CLI，本地测试版本为 0.173.0。请先退出旧版 Agent，避免旧进程占用单实例锁。
 
-1. 每位接收人在自己的小程序进入「配置 Hook」，选择「项目文件夹」并填写项目名。需要发任务时，选择「普通模式」和「通知并允许远程操作 Codex」，确认后复制配置。微信通知另需开启订阅并保有可用次数。
-2. 电脑主人在本插件目录运行以下命令，将示例路径换成要分配的目录。提示输入时粘贴整行项目配置。每个目录使用独立配置，不要把项目地址设为全局环境变量。
-3. 启动新版 Agent。已运行的新版 Agent 会重新读取绑定文件。打开或恢复 Codex 会话也会触发启动检查。手机首页「任务记录」可以切换项目、提交新任务，点开已完成记录可以继续。
+1. 在目标文件夹告诉 Codex「为当前项目生成小程序绑定二维码」。也可以在插件目录直接运行下面的命令，把示例目录换成自己的项目路径。
+2. 电脑会打开二维码图片，保留终端窗口。接收人在「code任务x助手」首页点「扫码绑定」，扫描后确认项目名并选择权限。需要新建任务时选择「接收通知并允许远程任务」。手机订阅微信提醒仍需允许通知并有剩余次数。
+3. 确认后插件自动保存本机映射，远程模式还会启动 Agent。小程序可以切换项目、新建任务、查看列表、继续已有任务。二维码 5 分钟内有效，使用一次即失效，图片会在电脑收到绑定结果或超时后删除。
 
 ```sh
-python3 scripts/projects.py bind "/Users/me/work/shop"
-python3 scripts/projects.py bind "/Users/me/work/video"
+python3 scripts/projects.py qr "/Users/me/work/shop"
+python3 scripts/projects.py qr "/Users/me/work/video" --notify-only
 python3 scripts/projects.py list
-sh scripts/start_agent.sh
 ```
 
-Windows 使用 `python -X utf8 scripts/projects.py bind "D:\work\shop"`，再运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\start_agent.ps1`。项目模式需要能通过 `python` 找到 Python 3。
+Windows 使用 `python -X utf8 scripts/projects.py qr "D:\work\shop"`。不想自动打开图片时加 `--no-open`，终端会显示图片路径。用 `--notify-only` 可限制手机只能选择结果通知或隐私通知。二维码只包含临时配对码，电脑仅向服务端传递目录名，不发送完整路径。普通任务完成后仍会按原配置上传工作目录和结果。
+
+当前版本默认连接测试服务。自建服务请通过 `--api` 或 `CODEX_PROJECT_API` 填写与小程序匹配的完整通知 API 地址（以 `/notifications/v1` 结尾）。旧版已绑定项目继续生效，旧版配置行仍可通过 `bind` 导入。
 
 - 配置保存在 `~/.codex/codex-task-projects.json`，包含私密令牌。匹配依据是任务的工作目录，优先选择最具体的真实目录，未绑定目录沿用原配置。投递失败不会改发给默认账号。配置损坏或无法判断工作目录时，插件会暂停本次投递。
 - 通知记录从绑定后开始，不导入旧会话。更换接收人后，新完成的回合会发给新接收人，包括在旧会话发起的回合。切换前建议完成正在执行的任务并另开会话。接收人此前已收到的记录仍在原账号。
-- 轮换或换人时先在小程序撤销旧配置或轮换令牌，再运行 `python3 scripts/projects.py bind "/Users/me/work/shop" --replace` 并粘贴新配置。解绑用 `python3 scripts/projects.py unbind "/Users/me/work/shop"`，之后新通知恢复上级目录或默认配置。已注册的远程令牌固定在首次绑定，解绑后重新绑定请使用新配置。
+- 换人时先在小程序撤销旧项目，再运行 `python3 scripts/projects.py qr "/Users/me/work/shop" --replace` 让新用户扫码。解绑用 `python3 scripts/projects.py unbind "/Users/me/work/shop"`，之后新通知恢复上级目录或默认配置。已注册的远程令牌固定在首次绑定，解绑后重新绑定请使用新配置。
 - 同一项目按顺序执行，不同项目可以并行。远程项目任务通过 `codex exec` 或 `codex exec resume` 运行，禁用此次 CLI 的 hooks，由 Agent 单独回传最终答复。关闭远程操作后停止领取新任务，已启动的进程可能继续执行。
 - 本版使用 `workspace-write` 并校验启动目录。目录路由无法隔离整台电脑的读取权限、历史会话、凭证或外部工具。只向可信用户开放远程操作。
 
