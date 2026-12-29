@@ -355,12 +355,12 @@ class WebhookNotifyTests(unittest.TestCase):
         # Windows locales and does not depend on a BOM surviving packaging.
         self.assertTrue(agent_bytes.isascii())
         agent = agent_bytes.decode("ascii")
-        self.assertIn('@(".cmd", ".bat")', agent)
-        self.assertIn('$extension -eq ".ps1"', agent)
-        self.assertNotIn("$start.StandardInputEncoding", agent)
-        self.assertIn("Text.UTF8Encoding($false)", agent)
-        self.assertIn("$process.StandardInput.BaseStream", agent)
-        self.assertIn("$inputStream.Write($promptBytes, 0, $promptBytes.Length)", agent)
+        self.assertIn('@(".cmd", ".bat", ".ps1")', agent)
+        self.assertIn(r"node_modules\@openai\codex\bin\codex.js", agent)
+        self.assertIn('ConvertTo-NativeArgument ("--message=" + $prompt)', agent)
+        self.assertIn('queue --thread $($Job.session_id) $message --resume', agent)
+        self.assertNotIn("exec resume", agent)
+        self.assertNotIn("$env:ComSpec", agent)
         self.assertIn('RemoteControlDisabled', agent)
         self.assertIn('break', agent)
 

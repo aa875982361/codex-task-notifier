@@ -73,7 +73,7 @@ Python 3；Windows Agent 仅使用系统 PowerShell 5.1。
 
 以下命令保留为手动排障入口：
 
-远程操作需要 `codex-task-notifier` 0.2.0 或更高版本。如果以前安装过通知专用旧版，必须先从本仓库 `main` 分支更新或重新安装插件。启动前应在实际插件安装目录确认 `scripts/start_agent.sh` 或 `scripts/start_agent.ps1` 存在；文件不存在代表仍在使用旧缓存，不能启动远程操作。
+从 `codex-task-notifier` 0.3.0 起，小程序回复通过 `codex queue` 进入原会话，开始处理后可以在对话历史中看到这条用户消息。请先用 `codex queue --help` 确认本机 CLI 支持 `--resume`。升级插件后，退出旧的后台 Agent，再启动或恢复 Codex 会话。只收到通知时，可在实际插件目录检查 `scripts/start_agent.sh` 或 `scripts/start_agent.ps1` 是否存在。
 
 ```bash
 # macOS
@@ -91,7 +91,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\start_agent.ps
 UTF-8 脚本按系统代码页解码的行为。无需再使用 `Get-Content -Encoding UTF8 |
 Invoke-Expression` 等绕过方式，直接使用上述 `-File` 命令即可。
 
-Agent 复用本机已保存的 Webhook Token，只能领取属于这份配置的续跑请求。它会调用 `codex exec resume`，沿用本机 Codex 的登录、沙箱和审批设置，不会添加绕过权限参数。电脑必须保持登录、唤醒和联网。后台日志位于 `~/.codex/logs/codex-task-notifier-agent.log`。
+Agent 复用本机已保存的 Webhook Token，只能领取属于这份配置的续跑请求。收到回复后，Agent 在原工作目录执行 `codex app-server daemon start`，按需启动或复用本地服务，再调用 `codex queue --thread <会话ID> --message=<回复> --resume`。首次启动时 Codex 可能在本机安装服务组件。Windows 支持原生 `codex.exe` 和标准 npm 安装。
+
+入队成功后，任务完成仍以原会话的 Stop 通知为准。如果日志出现 `message was queued, but could not resume thread`，请打开原会话查看队列，避免重复提交。电脑必须保持登录、唤醒和联网。后台日志位于 `~/.codex/logs/codex-task-notifier-agent.log`。
 首次安装或插件 Hook 内容变更后，Codex 可能提示审查 Hook；用户只需在 `/hooks`
 中信任这份插件 Hook 一次。
 

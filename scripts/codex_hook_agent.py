@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
-"""Manually-run bridge that resumes Codex jobs assigned to this Hook token."""
+"""Queue mobile replies in the original Codex sessions for this Hook token."""
 
 from __future__ import annotations
 
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-AGENT_VERSION = "0.1.0"
+AGENT_VERSION = "0.3.0"
 
 
 def acquire_single_instance_lock():
@@ -87,32 +87,47 @@ def fail_job(base: str, token: str, job_id: str, code: str, message: str) -> Non
     request_json(f"{base}/jobs/{job_id}/failed", token, {"failure_code": code, "failure_message": message[:500]})
 
 
+def ensure_local_daemon(cwd: Path, env: dict) -> None:
+    # A startup failure must not prevent saving the reply in the local queue.
+    try:
+        daemon = subprocess.run(
+            ["codex", "app-server", "daemon", "start"], cwd=str(cwd), env=env,
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
+        )
+        if daemon.returncode:
+            print("Codex 本地服务启动失败，仍将尝试入队。", file=sys.stderr)
+    except subprocess.TimeoutExpired:
+        print("Codex 本地服务启动超时，仍将尝试入队。", file=sys.stderr)
+
+
 def execute_job(base: str, token: str, job: dict) -> None:
     cwd = Path(str(job.get("cwd") or ""))
-    if not cwd.is_dir():
+    if not job.get("cwd") or not cwd.is_dir():
         fail_job(base, token, job["id"], "cwd_not_found", "原任务工作目录不存在")
         return
-    output = tempfile.NamedTemporaryFile(prefix="codex-hook-agent-", suffix=".txt", delete=False)
-    output.close()
+    session = job.get("session_id") or ""
+    prompt = job.get("prompt") or ""
+    if not re.fullmatch(r"[A-Za-z0-9._:][A-Za-z0-9._:-]*", session) or not prompt.strip() or "\0" in prompt:
+        fail_job(base, token, job["id"], "invalid_job", "会话 ID 或回复内容无效")
+        return
+    # A shared daemon must never inherit the linkage of a single request.
     env = os.environ.copy()
-    env["CODEX_REMOTE_RESUME_REQUEST_ID"] = job["id"]
-    env["CODEX_REMOTE_SOURCE_TASK_ID"] = job["source_task_id"]
+    env.pop("CODEX_REMOTE_RESUME_REQUEST_ID", None)
+    env.pop("CODEX_REMOTE_SOURCE_TASK_ID", None)
     try:
+        ensure_local_daemon(cwd, env)
         result = subprocess.run(
-            ["codex", "exec", "resume", job["session_id"], "-", "--output-last-message", output.name],
-            input=job["prompt"], text=True, encoding="utf-8", cwd=str(cwd), env=env, check=False,
+            ["codex", "queue", "--thread", session, "--message=" + prompt, "--resume"],
+            stdin=subprocess.DEVNULL, cwd=str(cwd), env=env, check=False,
         )
-        if result.returncode != 0:
-            fail_job(base, token, job["id"], "codex_failed", f"Codex 退出码：{result.returncode}")
     except FileNotFoundError:
         fail_job(base, token, job["id"], "codex_not_found", "未找到 Codex CLI")
     except OSError as error:
         fail_job(base, token, job["id"], "codex_failed", str(error))
-    finally:
-        try:
-            Path(output.name).unlink(missing_ok=True)
-        except OSError:
-            pass
+    else:
+        if result.returncode != 0:
+            fail_job(base, token, job["id"], "codex_failed",
+                     f"codex queue 入队失败（退出码 {result.returncode}），请检查 CLI 版本和原会话")
 
 
 def main() -> int:
