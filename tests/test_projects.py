@@ -1,4 +1,3 @@
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -82,27 +81,32 @@ class ProjectTests(unittest.TestCase):
 
     @patch.object(agent, "request_json")
     @patch.object(webhook, "post_json")
-    @patch("subprocess.run")
+    @patch.object(agent.codex_app_server, "run_turn", return_value=("thread", "answer"))
     def test_project_execution_ignores_injected_root_and_checks_resume(self, run, post, request):
         route = projects.load()[self.shop]
-        job = {"id": "job", "kind": "new", "prompt": "$(echo hi)", "cwd": str(self.home)}
-        run.return_value.returncode = 0
-        run.return_value.stdout = '\n'.join(json.dumps(item) for item in [
-            {"type": "thread.started", "thread_id": "thread"},
-            {"type": "item.completed", "item": {"type": "agent_message", "text": "answer"}},
-        ])
+        job = {"id": "job", "kind": "new", "prompt": "$(echo hi)", "cwd": str(self.home), "session_id": "injected"}
         agent.execute_project(self.shop, route, job)
-        self.assertEqual(run.call_args.kwargs["cwd"], str(self.shop))
-        self.assertEqual(run.call_args.kwargs["input"], job["prompt"])
-        self.assertNotIn(job["prompt"], run.call_args.args[0])
+        self.assertEqual(run.call_args.args[1:4], (self.shop, job["prompt"], None))
         self.assertEqual(post.call_args.kwargs["request_id"], "job")
         self.assertEqual(post.call_args.args[1]["task"]["session_id"], "thread")
         agent.execute_project(self.shop, route, dict(job, kind="resume", session_id="thread"))
         self.assertEqual(run.call_count, 1)
         self.assertEqual(request.call_args.args[2]["failure_code"], "project_changed")
         agent.execute_project(self.shop, route, dict(job, kind="resume", cwd=str(self.child), session_id="thread"))
-        self.assertEqual(run.call_args.args[0][-3:], ["resume", "thread", "-"])
+        self.assertEqual(run.call_args.args[1:4], (self.child, job["prompt"], "thread"))
         self.assertEqual(post.call_count, 2)
+
+    @patch.object(agent, "request_json")
+    @patch.object(webhook, "post_json")
+    @patch.object(agent.codex_app_server, "run_turn", side_effect=agent.codex_app_server.TurnError("中断"))
+    def test_failed_project_turn_is_not_retried_or_delivered(self, run, post, request):
+        route = projects.load()[self.shop]
+        agent.execute_project(self.shop, route, {"id": "job", "kind": "new", "prompt": "private"})
+        run.assert_called_once()
+        post.assert_not_called()
+        self.assertEqual(request.call_args.args[2], {
+            "project_binding": route["binding"], "failure_code": "codex_failed", "failure_message": "中断",
+        })
 
     def test_qr_waits_for_phone_and_retains_other_projects(self):
         import pair_project

@@ -1,0 +1,106 @@
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import codex_app_server as server
+
+
+def message(text, phase="final_answer", thread="thread", turn="turn"):
+    return {"method": "item/completed", "params": {
+        "threadId": thread, "turnId": turn, "item": {"type": "agentMessage", "phase": phase, "text": text},
+    }}
+
+
+def completed(status="completed", turn="turn"):
+    return {"method": "turn/completed", "params": {
+        "threadId": "thread", "turn": {"id": turn, "status": status},
+    }}
+
+
+class AppServerTests(unittest.TestCase):
+    def setUp(self):
+        self.cwd = Path.cwd()
+        self.prompt = '--测试 "$(echo hi)"\n第二行'
+        self.responses = [
+            {"id": 1, "result": {}},
+            {"method": "thread/started", "params": {}},
+            {"id": 2, "result": {"thread": {"id": "thread"}, "cwd": str(self.cwd)}},
+            {"id": 3, "result": {"turn": {"id": "turn"}}},
+        ]
+
+    def execute(self, events, session=None):
+        with patch("subprocess.Popen") as popen:
+            process = popen.return_value.__enter__.return_value
+            process.stdin = io.StringIO()
+            process.stdout = io.StringIO("".join(json.dumps(e) + "\n" for e in self.responses + events))
+            try:
+                return server.run_turn(["codex"], self.cwd, self.prompt, session, "test")
+            finally:
+                self.launch = popen.call_args
+                self.requests = [json.loads(line) for line in process.stdin.getvalue().splitlines()]
+
+    def test_persistent_user_thread_and_scoped_final_answer(self):
+        with patch.dict(os.environ, CODEX_NOTIFY_WEBHOOK_URL="private", CODEX_REMOTE_RESUME_REQUEST_ID="old",
+                        CODEX_THREAD_ID="parent"):
+            result = self.execute([
+                message("进度", "commentary"), message("结果"), message("其他", thread="other"),
+                message("别的回合", turn="other"), completed("failed", "other"), completed(),
+            ])
+        self.assertEqual(result, ("thread", "结果"))
+        self.assertEqual(self.launch.args[0], ["codex", "app-server", "--disable", "hooks"])
+        self.assertEqual(self.launch.kwargs["cwd"], str(self.cwd))
+        for name in ("CODEX_NOTIFY_WEBHOOK_URL", "CODEX_REMOTE_RESUME_REQUEST_ID", "CODEX_THREAD_ID"):
+            self.assertNotIn(name, self.launch.kwargs["env"])
+        self.assertEqual([r["method"] for r in self.requests],
+                         ["initialize", "initialized", "thread/start", "turn/start"])
+        self.assertEqual(self.requests[2]["params"], {
+            "cwd": str(self.cwd), "sandbox": "workspace-write", "approvalPolicy": "never",
+            "threadSource": "user", "ephemeral": False,
+        })
+        self.assertEqual(self.requests[-1]["params"], {
+            "threadId": "thread", "input": [{"type": "text", "text": self.prompt}],
+        })
+
+    def test_resume_same_thread_with_legacy_message_phase(self):
+        self.assertEqual(self.execute([message("done", None), completed()], "thread"), ("thread", "done"))
+        self.assertEqual(self.requests[2]["method"], "thread/resume")
+        self.assertEqual(self.requests[2]["params"]["threadId"], "thread")
+
+    def test_final_answer_in_turn_summary(self):
+        event = completed()
+        event["params"]["turn"]["items"] = [message("done")["params"]["item"]]
+        self.assertEqual(self.execute([event]), ("thread", "done"))
+
+    def test_wrong_session_or_folder_never_receives_prompt(self):
+        for session, cwd in [("wrong", self.cwd), ("thread", self.cwd.parent)]:
+            self.responses[2]["result"]["cwd"] = str(cwd)
+            with self.assertRaises(server.TurnError) as error:
+                self.execute([], session)
+            self.assertEqual(error.exception.code, "wrong_session")
+            self.assertEqual(self.requests[-1]["method"], "thread/resume")
+
+    def test_failure_interruption_disconnect_and_commentary_are_not_final_answers(self):
+        for events in ([message("progress", "commentary"), completed()],
+                       [message("partial", "partial_answer"), completed()],
+                       [message("error"), completed("failed")], [message("answer"), completed("interrupted")],
+                       [message("disconnected")], [{"id": 10, "method": "item/commandExecution/requestApproval"}]):
+            with self.subTest(events=events), self.assertRaises(server.TurnError):
+                self.execute(events)
+
+    def test_rpc_errors_do_not_disclose_request_data(self):
+        self.responses[2] = {"id": 2, "error": {"message": self.prompt}}
+        with self.assertRaises(server.TurnError) as error:
+            self.execute([])
+        self.assertNotIn(self.prompt, str(error.exception))
+        self.assertEqual(self.requests[-1]["method"], "thread/start")
+
+    def test_timeout_terminates_stalled_process(self):
+        with self.assertRaises(server.TurnError) as error:
+            server.run_turn([sys.executable, "-c", "import time; time.sleep(20)"],
+                            self.cwd, self.prompt, None, "test", timeout=0.2)
+        self.assertEqual(error.exception.code, "execution_timeout")

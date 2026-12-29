@@ -1,6 +1,6 @@
 {
   "name": "codex-task-notifier",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Send completed Codex task notifications with an optional privacy mode.",
   "author": {
     "name": "Codex Hook"

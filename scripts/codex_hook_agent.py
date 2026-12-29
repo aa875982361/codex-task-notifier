@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import shutil
 import threading
+import codex_app_server
 import projects
 import webhook_notify
 import os
@@ -19,7 +20,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-AGENT_VERSION = "0.6.0"
+AGENT_VERSION = "0.6.1"
 
 
 def acquire_single_instance_lock():
@@ -176,35 +177,13 @@ def execute_project(root, route, job):
     if not route["remote"] or not cwd.is_absolute() or not cwd.is_dir() or projects.match(projects.load(), cwd) != route:
         return failed("project_changed", "项目目录已变更或解除绑定")
     try:
-        # Stop is disabled for this invocation. The explicit callback below supplies a
-        # stable turn key even when the Codex CLI has no plugin installed.
-        cmd = [*codex_command(), "exec", "--disable", "hooks", "--sandbox", "workspace-write",
-               "--skip-git-repo-check", "--json"]
-        if resume:
-            cmd.extend(["resume", session])
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("CODEX_NOTIFY_", "CODEX_REMOTE_"))}
-        result = subprocess.run([*cmd, "-"], cwd=str(cwd), env=env, input=prompt,
-                                capture_output=True, encoding="utf-8", errors="replace", timeout=3540)
-    except subprocess.TimeoutExpired:
-        return failed("execution_timeout", "Codex 执行超时")
+        session, answer = codex_app_server.run_turn(
+            codex_command(), cwd, prompt, session if resume else None, AGENT_VERSION,
+        )
+    except codex_app_server.TurnError as error:
+        return failed(error.code, str(error))
     except OSError:
         return failed("codex_not_found", "无法启动 Codex CLI")
-    if result.returncode:
-        return failed("codex_failed", f"Codex 执行失败（退出码 {result.returncode}），请检查本机登录与 CLI 版本")
-    answer = ""
-    for line in result.stdout.splitlines():
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if event.get("type") == "thread.started":
-            if resume and session != event.get("thread_id"):
-                return failed("wrong_session", "会话不匹配")
-            session = event.get("thread_id")
-        if event.get("type") == "item.completed" and event["item"].get("type") == "agent_message":
-            answer = event["item"].get("text", "")
-    if not session or not answer:
-        return failed("missing_result", "Codex 未返回会话或最终答复")
     if projects.match(projects.load(), cwd) != route:
         return failed("project_changed", "项目绑定已变化，未发送结果")
     payload = webhook_notify.make_payload({"session_id": session, "turn_id": job["id"],
