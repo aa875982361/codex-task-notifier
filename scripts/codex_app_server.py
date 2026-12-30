@@ -183,6 +183,8 @@ def run_turn(command, cwd, prompt, session, version, timeout=3540, progress=lamb
     # For automatic handoff, own the process so we can wait for its exit.
     auto_open = not session and desktop_sync.auto_open_enabled()
     path = None if auto_open else desktop_sync.control_socket()
+    if not path and not session and not auto_open and os.name != "nt":
+        print("未找到共享服务，任务将独立执行，桌面侧栏可能需要手动刷新。", file=sys.stderr)
     if path:
         deadline = time.monotonic() + timeout
         try:

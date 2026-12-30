@@ -20,7 +20,8 @@ def auto_open_enabled():
     try:
         return setting().read_text(encoding="utf-8").strip() == "on"
     except FileNotFoundError:
-        return True
+        # Prefer sidebar notifications without navigation on Unix desktops.
+        return os.name == "nt" or sys.platform not in ("darwin", "linux")
     except (OSError, UnicodeError):
         print("无法读取自动打开设置，本次不跳转。", file=sys.stderr)
         return False
@@ -84,11 +85,16 @@ def project_id(request, cwd):
     return None
 
 
+def socket_path():
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").resolve()
+    return home / "app-server-control" / "app-server-control.sock"
+
+
 def control_socket():
     if not hasattr(socket, "AF_UNIX") or not hasattr(os, "getuid"):
         return None
-    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").resolve()
-    path = home / "app-server-control" / "app-server-control.sock"
+    path = socket_path()
+    home = path.parent.parent
     try:
         # Newer macOS builds use a shorter socket path in a private directory.
         target = path.resolve()

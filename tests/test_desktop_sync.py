@@ -35,7 +35,7 @@ class DesktopTests(unittest.TestCase):
                 desktop.open_thread(tid + "?extra")
                 desktop.open_thread(tid)
                 handler = start if os.name == "nt" else launch
-                if option == "off":
+                if option == "off" or (option is None and sys.platform in ("darwin", "linux")):
                     handler.assert_not_called()
                 else:
                     handler.assert_called_once()
