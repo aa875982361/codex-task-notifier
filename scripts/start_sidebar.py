@@ -64,6 +64,8 @@ def main(target=None):
     except ImportError:
         raise RuntimeError("请先在 Agent 的 Python 环境安装 websocket-client。") from None
     ensure_service(cli)
+    import hook_health
+    hook_health.check([cli])
     env = dict(os.environ, CODEX_APP_SERVER_USE_LOCAL_DAEMON="1")
     os.execvpe(command[0], command, env)
 

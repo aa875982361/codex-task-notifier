@@ -16,7 +16,7 @@ class SidebarTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.cwd = Path(tmp.name).resolve()
-        for context in (patch.object(desktop, "setting", return_value=self.cwd / "open"),
+        for context in (patch("hook_health.check"), patch.object(desktop, "setting", return_value=self.cwd / "open"),
                         patch.dict(os.environ, CODEX_HOME=str(self.cwd), CODEX_CLI_PATH="",
                                    CODEX_APP_SERVER_FORCE_CLI="0")):
             context.start()

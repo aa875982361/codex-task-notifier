@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-if [ ! -f "$HOME/.codex/codex-task-projects.json" ]; then
+if [ ! -f "$HOME/.codex/codex-task-projects.json" ] && [ ! -d "$HOME/.codex/task-media" ]; then
     webhook_url=${CODEX_NOTIFY_WEBHOOK_URL:-}
     if [ -z "$webhook_url" ]; then
         config_path="$HOME/.codex/codex-task-notifier.url"

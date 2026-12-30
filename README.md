@@ -10,8 +10,8 @@ Codex Task Notifier 是一个面向 Codex 的任务完成通知 Hook 插件。Co
 
 ### 给执行安装的 Codex
 
-1. 记住用户当前项目的绝对路径。先检查 `codex plugin list --json` 和 Python 3.9+。已有可用的 0.7.4 或更新版本时直接复用。已有其他来源的同名插件时更新原来源，避免启用两份 Hook。保留用户已有连接，不打印令牌或配置文件。
-2. 首次安装使用下面的命令。已添加本仓库的插件市场时，将第一条替换为 `codex plugin marketplace upgrade codex-wechat`。使用第二条命令返回的 `installedPath` 找到 `scripts/projects.py`。如 Codex 提示需要信任 Hook，请让用户在 Codex 中审查并确认。
+1. 记住用户当前项目的绝对路径。先检查 `codex plugin list --json` 和 Python 3.9+。已有可用的 0.8.0 或更新版本时直接复用。已有其他来源的同名插件时更新原来源，避免启用两份 Hook。保留用户已有连接，不打印令牌或配置文件。
+2. 首次安装使用下面的命令。已添加本仓库的插件市场时，将第一条替换为 `codex plugin marketplace upgrade codex-wechat`。使用第二条命令返回的 `installedPath` 找到 `scripts/projects.py`。安装或升级后用实际安装目录运行 `python3 scripts/hook_health.py`。如有提示，请让用户在 Codex 的 `/hooks` 中审查并确认。
 3. 在 Codex 对话中请用户选择下表中的一种模式。用户已经明确指定时沿用该选择。未选择时不要代选，尤其不要自动开启远程操作。默认仅绑定当前项目和子目录，只有用户明确要求整机默认连接时才用 `--machine`。
 4. 用下方对应模式的命令生成二维码，向用户展示图片，保持命令运行并等待扫码结果。以实际安装路径和之前记下的项目路径替换示例。不要把仓库或插件目录误当成用户的项目。不要在用户未确认时替换已有绑定。
 
@@ -125,10 +125,20 @@ Linux 若未包含 `curl` 或隐私模式所需的 SHA-256 工具，需要由系
 
 - 配置私有 OSS 时，图片和视频使用短时签名链接。五项私有 OSS 参数全空时，服务器可复用生成视频页的 MiniMax 账号上传图片和视频。所有已绑定并升级插件的电脑都可用，无需本地 MiniMax MCP。
 - MiniMax 原文件公开可读，链接使用 64 位 SHA-256 文件名，视频另有随机 UUID 目录。图片保存在默认工作区素材库，视频临时文件可能在 24 小时后被清理，服务端会另存校验过的视频用于回看。仅上传适合公开的文件。分别设置 `CODEX_NOTIFY_PUBLIC_IMAGES=0`、`CODEX_NOTIFY_PUBLIC_VIDEOS=0` 可以关闭对应类型的公开上传。
-- 让 Codex 在最终回复里给出本地 Markdown 链接，例如 `![封面](output/cover.png)` 或 `[视频](output/movie.mp4)`。也支持反引号中的文件路径和单独占一行的绝对路径。插件不扫描目录、不读取历史会话。仅在工具面板显示且最终回复没有引用的文件不会上传。
-- 两种存储都支持 PNG、JPEG、GIF、WebP、MP4、M4V、MOV 和 WebM。每份最多 100 MB（104857600 字节），每轮按路径去重后最多 64 份。手机能否播放取决于系统解码能力，视频优先使用 H.264 MP4。
-- 默认范围是绑定的项目目录（整机连接限当轮工作目录）和当前会话的 `~/.codex/generated_images/<session_id>`。可在启动 Codex 和 Agent 的环境里设置 `CODEX_NOTIFY_MEDIA_DIRS`，用系统路径分隔符列出额外允许的输出目录。仅指定愿意与接收者共享的目录。其他项目绑定下的文件、超限文件、非媒体文件和外部 URL 会跳过。
+- 0.8.0 默认读取本机会话中与当前会话 ID 和轮次 ID 同时匹配的生成完成记录。支持 Codex 图片和视频生成工具提供的本地保存路径，以及有明确输出文件和执行时间的简单 FFmpeg、ImageMagick 渲染命令。远程任务同时接收 app-server 的生成完成事件。无需最终答复引用附件。
+- 新增的自动收集不会按目录或修改时间寻找图片，不从输入图、预览、命令输出或外部 URL 提取附件。缺少可靠生成记录的工具、复杂脚本或云端视频可能无法自动识别。Stop 最多检查会话记录末尾 96 MiB，读取预算 1.5 秒，过长的轮次可能漏掉较早的附件。
+- 保留原有的最终答复引用功能，包括 Markdown 本地链接、反引号路径和单独占一行的绝对路径。显式引用可包含已存在的文件。设置 `CODEX_NOTIFY_LINKED_MEDIA=0` 只发可核实的生成结果，或用 `CODEX_NOTIFY_AUTO_MEDIA=0` 关闭自动收集。
+- 两种存储都支持 PNG、JPEG、GIF、WebP、MP4、M4V、MOV 和 WebM。每份最多 100 MB（104857600 字节），每轮按文件身份去重后最多 64 份。手机能否播放取决于系统解码能力，视频优先使用 H.264 MP4。
+- 默认范围是绑定的项目目录（整机连接限当轮工作目录）和当前会话的 `$CODEX_HOME/generated_images/<session_id>`（默认在 `~/.codex` 下）。可在启动 Codex 和 Agent 的环境里设置 `CODEX_NOTIFY_MEDIA_DIRS`，用系统路径分隔符列出额外允许的绝对路径，例如专用的临时渲染目录。macOS/Linux 使用 `:`，Windows 使用 `;`。仅指定愿意与接收者共享的目录。其他项目绑定下的文件、超限文件、非媒体文件和外部 URL 会跳过。
 - 回复文字先送达，电脑收到服务端确认后再后台直传附件。上传失败保留文字。设 `CODEX_NOTIFY_MEDIA=0` 可关闭附件。隐私模式和会话活动事件不读取或上传附件。
+
+### 上传日志、恢复和补传
+
+- 本机日志为 `~/.codex/logs/codex-task-media.jsonl`。按 `trace` 或 `task`、`index` 关联识别、跳过原因、服务端状态码、发送字节数、失败阶段和重试。发送进度以客户端读取字节计，只有 `ready` 表示服务端确认。日志不写入签名地址、Webhook 密钥、完整路径或回复内容。每份约 5 MiB，保留一份轮换日志。
+- 收到上传许可后，插件在 `~/.codex/task-media` 写入仅本机使用的队列，含文件路径、身份、大小、时间和目标地址摘要。成功即删除对应任务清单，失败清单在 7 天后由队列清理。重启 Agent 时自动恢复中断的队列。补传重新校验绑定、目录权限和文件身份，已替换或改动的文件会跳过。
+- 每次上传最多尝试三次。新服务端和插件配合时，任务详情显示进度状态，失败后可点「重新上传」。原电脑需保持在线，失败队列每 30 秒检查一次重试请求，不需要开启远程执行权限。私有 OSS 支持大于 5 MiB 的文件分片续传。单次 PUT 和 MiniMax 可从待确认阶段恢复，在传输途中断开则重传该文件。
+- 在插件目录运行 `python3 scripts/media_queue.py --list` 查看未完成任务，运行 `python3 scripts/media_queue.py --retry 任务ID` 立即重试。旧服务端仍受原有 30 分钟时限约束。
+- 旧的纯文字任务可以在小程序中长按该轮「Codex」标题复制三个编号，再在原任务工作目录运行 `python3 /插件安装路径/scripts/media_queue.py --backfill 任务ID 会话ID 轮次ID`。仅补传该轮仍有本机生成记录的文件，不重发文字或通知。原始轮次 ID 必须与服务端一致。旧远程任务若只保留了调度编号则无法追溯。隐私任务、已隐藏任务和已有附件的任务不支持该操作。
 
 ## 可选远程操作
 
@@ -163,8 +173,7 @@ Invoke-Expression` 等绕过方式，直接使用上述 `-File` 命令即可。
 Agent 复用本机已保存的 Webhook Token，只能领取属于这份配置的续跑请求。收到回复后，Agent 在原工作目录执行 `codex app-server daemon start`，按需启动或复用本地服务，再调用 `codex queue --thread <会话ID> --message=<回复> --resume`。首次启动时 Codex 可能在本机安装服务组件。Windows 支持原生 `codex.exe` 和标准 npm 安装。
 
 入队成功后，任务完成仍以原会话的 Stop 通知为准。如果日志出现 `message was queued, but could not resume thread`，请打开原会话查看队列，避免重复提交。电脑必须保持登录、唤醒和联网。后台日志位于 `~/.codex/logs/codex-task-notifier-agent.log`。
-首次安装或插件 Hook 内容变更后，Codex 可能提示审查 Hook；用户只需在 `/hooks`
-中信任这份插件 Hook 一次。
+Agent、桌面侧栏启动器和扫码绑定流程会通过 Codex `hooks/list` 只读检查三项 Hook。发现缺失、已修改、禁用或未受信任时，请打开 `/hooks` 审查并重新授权。插件不会自动信任。如果 SessionStart 本身被拦截，Codex 无法运行它来发提醒。此时可独立运行 `python3 scripts/hook_health.py` 检查。
 
 该插件只负责本地 Hook 触发和 Webhook 投递，不保存 SMTP 配置，也不直接发送邮件。通知服务负责保存任务结果、邮箱验证和邮件订阅。
 
@@ -210,7 +219,7 @@ Agent 复用本机已保存的 Webhook Token，只能领取属于这份配置的
 
 ## 隐私
 
-普通通知包含事件元数据、工作目录、最终回复及符合上述范围的附件。插件不读取或发送完整会话转录。若 URL 包含 token，请勿提交
+普通通知包含事件元数据、工作目录、最终回复及符合上述范围的附件。自动收集仅在本机解析生成记录，插件不上传会话转录。若 URL 包含 token，请勿提交
 `~/.codex/codex-task-notifier.url`。
 
 隐私模式不会发送 `last_assistant_message`、用户输入、项目、工作目录、模型或回合 ID，但会发送会话 ID，用于在用户继续该会话时取消待发送提醒。

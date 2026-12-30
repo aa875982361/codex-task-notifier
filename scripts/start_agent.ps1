@@ -1,6 +1,11 @@
 $ErrorActionPreference = "Stop"
 
-if (Test-Path -LiteralPath (Join-Path $HOME ".codex\codex-task-projects.json") -PathType Leaf) {
+$usePython = Test-Path -LiteralPath (Join-Path $HOME ".codex\codex-task-projects.json") -PathType Leaf
+if (-not $usePython -and (Get-Command python -ErrorAction SilentlyContinue)) {
+    & python -c "import sys; sys.exit(sys.version_info < (3, 9))" 2>$null
+    $usePython = $LASTEXITCODE -eq 0
+}
+if ($usePython) {
     & python -X utf8 (Join-Path $PSScriptRoot "agent_guard.py")
     exit $LASTEXITCODE
 }

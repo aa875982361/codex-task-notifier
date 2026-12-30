@@ -21,7 +21,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-AGENT_VERSION = "0.7.4"
+AGENT_VERSION = "0.8.0"
 
 
 def acquire_single_instance_lock():
@@ -194,9 +194,10 @@ def execute_project(root, route, job, progress=lambda phase: None):
     if not route["remote"] or not cwd.is_absolute() or not cwd.is_dir() or projects.match(projects.load(), cwd) != route:
         return failed("project_changed", "项目目录已变更或解除绑定")
     cwd = desktop_sync.canonical(cwd)
+    source = {}
     try:
         session, answer = codex_app_server.run_turn(
-            codex_command(), cwd, prompt, session if resume else None, AGENT_VERSION, progress=progress,
+            codex_command(), cwd, prompt, session if resume else None, AGENT_VERSION, progress=progress, source=source,
         )
     except codex_app_server.TurnError as error:
         return failed(error.code, str(error))
@@ -209,7 +210,7 @@ def execute_project(root, route, job, progress=lambda phase: None):
         "cwd": str(cwd), "last_assistant_message": answer})
     for attempt in range(3):
         try:
-            webhook_notify.post_json(route["webhook"], payload, request_id=job["id"])
+            webhook_notify.post_json(route["webhook"], payload, request_id=job["id"], source=source)
             return
         except (URLError, OSError, RuntimeError):
             time.sleep(attempt + 1)

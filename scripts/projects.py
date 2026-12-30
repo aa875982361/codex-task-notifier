@@ -105,6 +105,9 @@ def main():
     args = parser.parse_args()
     if (args.mode or args.machine) and args.action != "qr":
         parser.error("绑定模式只用于 qr")
+    if args.action == "qr":
+        import hook_health
+        hook_health.check(notify=False)
     if args.machine:
         if args.directory != ".":
             parser.error("整机连接不能同时指定项目目录")

@@ -15,6 +15,9 @@ import webhook_notify as webhook
 
 class ProjectTests(unittest.TestCase):
     def setUp(self):
+        check = patch("hook_health.check")
+        check.start()
+        self.addCleanup(check.stop)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name).resolve()

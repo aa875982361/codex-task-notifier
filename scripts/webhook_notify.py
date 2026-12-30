@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import projects
 import task_media
+from media_log import log, reason
 import hashlib
 import json
 import os
@@ -111,17 +112,38 @@ def make_payload(event: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def post_json(url: str, payload: Mapping[str, Any], timeout: float = 7, request_id: str = "") -> int:
-    try:
-        files = task_media.collect(url, payload)
-    except Exception:
-        files = []
+def media_manifest(payload, files):
     if files:
-        payload = {**payload, "task_media": [{"name": f["name"], "size": f["size"]} for f in files]}
+        payload = {**payload, "task_media_retry": True, "task_media": [{"name": f["name"], "size": f["size"]} for f in files]}
         if os.environ.get("CODEX_NOTIFY_PUBLIC_IMAGES") != "0" and any(task_media.is_image(f) for f in files):
             payload["task_media_public_images"] = True
         if os.environ.get("CODEX_NOTIFY_PUBLIC_VIDEOS") != "0" and any(not task_media.is_image(f) for f in files):
             payload["task_media_public_videos"] = True
+    return payload
+
+
+def start_media(url, payload, files, ack):
+    if ack.get("media_upload") is True:
+        if ack.get("media_provider") == "minimax":
+            # Older servers only allocate slots for public images.
+            images = payload.get("task_media_public_images") is True
+            videos = payload.get("task_media_public_videos") is True and ack.get("media_public_videos") is True
+            files = [{**f, "minimax": True} for f in files if (images if task_media.is_image(f) else videos)]
+        if files:
+            if ack.get("media_retry") is True:
+                files = [dict(item, resumable=True) for item in files]
+            task_media.start(url, ack["task_id"], files)
+            return True
+    return False
+
+
+def post_json(url: str, payload: Mapping[str, Any], timeout: float = 7, request_id: str = "", source=None) -> int:
+    try:
+        files = task_media.collect(url, payload, source)
+    except Exception as exc:
+        log('collection_failed', reason=reason(exc))
+        files = []
+    payload = media_manifest(payload, files)
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     headers = {
         "Content-Type": "application/json; charset=utf-8",
@@ -147,25 +169,25 @@ def post_json(url: str, payload: Mapping[str, Any], timeout: float = 7, request_
         method="POST",
         headers=headers,
     )
-    with urlopen(request, timeout=timeout) as response:
-        status = int(response.status)
-        reply = response.read(4096)
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            status = int(response.status)
+            reply = response.read(4096)
+    except Exception as exc:
+        if files:
+            log('delivery_error', reason=reason(exc), trace=files[0]['trace'])
+        raise
     if status < 200 or status >= 300:
         raise RuntimeError(f"webhook returned HTTP {status}")
     if files:
         try:
             ack = json.loads(reply)
-            if ack.get("media_upload") is True:
-                if ack.get("media_provider") == "minimax":
-                    # Older servers only allocate slots for public images.
-                    images = payload.get("task_media_public_images") is True
-                    videos = payload.get("task_media_public_videos") is True and ack.get("media_public_videos") is True
-                    files = [{**f, "minimax": True} for f in files if (images if task_media.is_image(f) else videos)]
-                if files:
-                    task_media.start(url, ack["task_id"], files)
-            else:
+            log('delivery', status=status, enabled=ack.get('media_upload') is True,
+                public=ack.get('media_provider') == 'minimax', trace=files[0]['trace'])
+            if not start_media(url, payload, files, ack):
                 log_delivery("media_skipped", payload, "Server did not enable media uploads")
-        except Exception:
+        except Exception as exc:
+            log('launch_error', reason=reason(exc))
             log_delivery("media_skipped", payload, "Media worker could not start")
     return status
 
@@ -227,17 +249,17 @@ def main() -> int:
         last_error: Exception | None = None
         for attempt in range(attempts):
             try:
-                status = post_json(url, payload, timeout=timeout)
+                status = post_json(url, payload, timeout=timeout, source={"transcript_path": event.get("transcript_path")})
                 log_delivery("sent", event, f"HTTP {status}")
                 return 0
             except (HTTPError, URLError, OSError, RuntimeError) as exc:
                 last_error = exc
                 if attempt + 1 < attempts:
                     time.sleep(0.5)
-        raise RuntimeError(f"delivery failed after {attempts} attempt(s): {last_error}")
+        raise last_error
     except Exception as exc:
-        log_delivery("failed", event, str(exc))
-        print(f"Codex task notification failed: {exc}", file=sys.stderr)
+        log_delivery("failed", event, reason(exc))
+        print(f"Codex task notification failed: {reason(exc)}", file=sys.stderr)
     finally:
         hook_result()
     return 0

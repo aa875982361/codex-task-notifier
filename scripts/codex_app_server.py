@@ -11,6 +11,7 @@ import time
 import sys
 
 import desktop_sync
+import turn_media
 
 
 class TurnError(Exception):
@@ -71,17 +72,29 @@ class Client:
             return event["result"]
 
 
-def _finished(thread_id, turn, answer=""):
+def _capture(source, item):
+    if source is not None:
+        value = turn_media.output(item)
+        if value and item.get("type") not in ("commandExecution", "CommandExecution"):
+            source.setdefault("outputs", []).append((value, None, None))
+
+
+def _finished(thread_id, turn, answer="", source=None):
     if turn["status"] != "completed":
         raise TurnError("Codex 执行失败或已中断，请在电脑上查看会话")
     for item in turn.get("items", []):
+        _capture(source, item)
         answer = _answer_text(item) or answer
+    if not answer and source and source.get("outputs"):
+        answer = "媒体已生成。"
     if not answer:
         raise TurnError("Codex 未返回最终答复", "missing_result")
     return thread_id, answer
 
 
-def _wait(client, thread_id, turn_id, progress):
+def _wait(client, thread_id, turn_id, progress, source=None):
+    if source is not None:
+        source["turn_id"] = turn_id
     answer = ""
     while True:
         event = client.receive()
@@ -91,11 +104,12 @@ def _wait(client, thread_id, turn_id, progress):
         method = event.get("method")
         if method in ("turn/started", "turn/completed") and params["turn"]["id"] == turn_id:
             if method == "turn/completed":
-                return _finished(thread_id, params["turn"], answer)
+                return _finished(thread_id, params["turn"], answer, source)
             progress("thinking")
         if method in ("item/started", "item/completed") and params.get("turnId") == turn_id:
             item = params["item"]
             if method == "item/completed":
+                _capture(source, item)
                 answer = _answer_text(item) or answer
             if item["type"] in ("commandExecution", "fileChange", "mcpToolCall", "webSearch"):
                 progress("working" if method == "item/started" else "thinking")
@@ -151,7 +165,7 @@ def _connect(path, version, deadline):
         raise
 
 
-def _recover(path, version, deadline, thread_id, turn_id):
+def _recover(path, version, deadline, thread_id, turn_id, source=None):
     # A lost connection is never a reason to resubmit a prompt.
     for delay in (1, 2, 4):
         if time.monotonic() + delay >= deadline:
@@ -168,7 +182,7 @@ def _recover(path, version, deadline, thread_id, turn_id):
                     if not turn:
                         break
                     if turn["status"] != "inProgress":
-                        return _finished(thread_id, turn)
+                        return _finished(thread_id, turn, source=source)
                     time.sleep(2)
             finally:
                 client.transport.close()
@@ -177,7 +191,7 @@ def _recover(path, version, deadline, thread_id, turn_id):
     raise TurnError("连接中断，请在电脑上核对原会话，未重复提交")
 
 
-def run_turn(command, cwd, prompt, session, version, timeout=3540, progress=lambda phase: None):
+def run_turn(command, cwd, prompt, session, version, timeout=3540, progress=lambda phase: None, source=None):
     cwd = desktop_sync.canonical(cwd)
     # Unsubscribing from a shared server can leave an idle thread locked.
     # For automatic handoff, own the process so we can wait for its exit.
@@ -196,10 +210,10 @@ def run_turn(command, cwd, prompt, session, version, timeout=3540, progress=lamb
             try:
                 ids = _run_turn(client, cwd, prompt, session, progress, shared=True)
                 try:
-                    return _wait(client, *ids, progress)
+                    return _wait(client, *ids, progress, source)
                 except OSError:
                     progress("reconnecting")
-                    return _recover(path, version, deadline, *ids)
+                    return _recover(path, version, deadline, *ids, source)
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
                 raise TurnError("共享服务连接异常，请核对本机会话，未重复提交") from error
             finally:
@@ -236,7 +250,7 @@ def run_turn(command, cwd, prompt, session, version, timeout=3540, progress=lamb
         try:
             client = Client(Stdio(process), version)
             ids = _run_turn(client, cwd, prompt, session, progress)
-            result = _wait(client, *ids, progress)
+            result = _wait(client, *ids, progress, source)
         except (TurnError, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             if timed_out.is_set():
                 raise TurnError("Codex 执行超时", "execution_timeout") from error

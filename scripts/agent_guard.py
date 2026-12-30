@@ -23,6 +23,13 @@ def supervise():
 
 if __name__ == "__main__":
     try:
+        import hook_health
+        import media_queue
+        hook_health.check()
+        try:
+            media_queue.recover()
+        except OSError as error:
+            print('附件队列未启动', type(error).__name__, file=sys.stderr)
         sys.exit(supervise())
     except KeyboardInterrupt:
         sys.exit(130)

@@ -1,6 +1,7 @@
 $ErrorActionPreference = "Stop"
 
-if (-not (Test-Path -LiteralPath (Join-Path $HOME ".codex\codex-task-projects.json") -PathType Leaf)) {
+if (-not (Test-Path -LiteralPath (Join-Path $HOME ".codex\codex-task-projects.json") -PathType Leaf) -and
+    -not (Test-Path -LiteralPath (Join-Path $HOME ".codex\task-media") -PathType Container)) {
     $webhookUrl = [string] $env:CODEX_NOTIFY_WEBHOOK_URL
     if ([string]::IsNullOrWhiteSpace($webhookUrl)) {
         $configPath = Join-Path ([Environment]::GetFolderPath("UserProfile")) ".codex\codex-task-notifier.url"
