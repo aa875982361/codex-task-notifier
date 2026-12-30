@@ -18,6 +18,14 @@ import codex_hook_agent
 
 
 class WebhookNotifyTests(unittest.TestCase):
+    def setUp(self):
+        # Keep local project bindings out of these machine-only hook tests.
+        home = TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        env = patch.dict(os.environ, HOME=home.name, USERPROFILE=home.name)
+        env.start()
+        self.addCleanup(env.stop)
+
     def test_privacy_delivery_id_is_stable_for_the_same_event(self):
         event = {
             "hook_event_name": "Stop",

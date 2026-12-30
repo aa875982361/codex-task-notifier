@@ -81,7 +81,7 @@ def _finished(thread_id, turn, answer=""):
     return thread_id, answer
 
 
-def _wait(client, thread_id, turn_id, progress, open_new):
+def _wait(client, thread_id, turn_id, progress):
     answer = ""
     while True:
         event = client.receive()
@@ -91,17 +91,11 @@ def _wait(client, thread_id, turn_id, progress, open_new):
         method = event.get("method")
         if method in ("turn/started", "turn/completed") and params["turn"]["id"] == turn_id:
             if method == "turn/completed":
-                if open_new and params["turn"]["status"] == "completed":
-                    desktop_sync.open_thread(thread_id)
                 return _finished(thread_id, params["turn"], answer)
             progress("thinking")
         if method in ("item/started", "item/completed") and params.get("turnId") == turn_id:
             item = params["item"]
             if method == "item/completed":
-                # turn/start can acknowledge before the first prompt is indexed.
-                if open_new and item["type"] == "userMessage":
-                    desktop_sync.open_thread(thread_id)
-                    open_new = False
                 answer = _answer_text(item) or answer
             if item["type"] in ("commandExecution", "fileChange", "mcpToolCall", "webSearch"):
                 progress("working" if method == "item/started" else "thinking")
@@ -185,7 +179,10 @@ def _recover(path, version, deadline, thread_id, turn_id):
 
 def run_turn(command, cwd, prompt, session, version, timeout=3540, progress=lambda phase: None):
     cwd = desktop_sync.canonical(cwd)
-    path = desktop_sync.control_socket()
+    # Unsubscribing from a shared server can leave an idle thread locked.
+    # For automatic handoff, own the process so we can wait for its exit.
+    auto_open = not session and desktop_sync.auto_open_enabled()
+    path = None if auto_open else desktop_sync.control_socket()
     if path:
         deadline = time.monotonic() + timeout
         try:
@@ -197,7 +194,7 @@ def run_turn(command, cwd, prompt, session, version, timeout=3540, progress=lamb
             try:
                 ids = _run_turn(client, cwd, prompt, session, progress, shared=True)
                 try:
-                    return _wait(client, *ids, progress, open_new=not session)
+                    return _wait(client, *ids, progress)
                 except OSError:
                     progress("reconnecting")
                     return _recover(path, version, deadline, *ids)
@@ -237,7 +234,7 @@ def run_turn(command, cwd, prompt, session, version, timeout=3540, progress=lamb
         try:
             client = Client(Stdio(process), version)
             ids = _run_turn(client, cwd, prompt, session, progress)
-            return _wait(client, *ids, progress, open_new=not session)
+            result = _wait(client, *ids, progress)
         except (TurnError, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             if timed_out.is_set():
                 raise TurnError("Codex 执行超时", "execution_timeout") from error
@@ -250,3 +247,13 @@ def run_turn(command, cwd, prompt, session, version, timeout=3540, progress=lamb
                 process.communicate(timeout=5)
             except (OSError, subprocess.TimeoutExpired):
                 terminate()
+                # A failed shim shutdown does not prove its child released the
+                # lock. Keep the successful answer, but skip automatic navigation.
+                released = False
+            else:
+                released = True
+    # A private app-server owns the thread even after turn/completed. Only
+    # hand it to the desktop once the process (including an npm shim) has exited.
+    if auto_open and released and not timed_out.is_set():
+        desktop_sync.open_thread(result[0])
+    return result

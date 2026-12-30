@@ -16,9 +16,19 @@ def setting():
     return Path.home() / ".codex" / "codex-task-auto-open"
 
 
+def auto_open_enabled():
+    try:
+        return setting().read_text(encoding="utf-8").strip() == "on"
+    except FileNotFoundError:
+        return True
+    except (OSError, UnicodeError):
+        print("无法读取自动打开设置，本次不跳转。", file=sys.stderr)
+        return False
+
+
 def open_thread(thread_id):
     try:
-        if setting().read_text(encoding="utf-8").strip() != "on":
+        if not auto_open_enabled():
             return
         if not isinstance(thread_id, str) or not re.fullmatch(r"[0-9a-f-]{36}", thread_id):
             return
@@ -31,10 +41,8 @@ def open_thread(thread_id):
             command = ["open", "-g"] if sys.platform == "darwin" else ["xdg-open"]
             subprocess.Popen([*command, url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, start_new_session=True)
-    except FileNotFoundError:
-        pass
     except (ValueError, TypeError, AttributeError, OSError):
-        print("无法打开 Codex 会话，任务继续执行。", file=sys.stderr)
+        print("无法打开 Codex 会话，请检查本机 codex:// 链接关联。", file=sys.stderr)
 
 
 def windows_path(path):

@@ -2,9 +2,10 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import codex_app_server as server
@@ -28,6 +29,13 @@ class AppServerTests(unittest.TestCase):
         socket = patch.object(server.desktop_sync, "control_socket", return_value=None)
         self.socket = socket.start()
         self.addCleanup(socket.stop)
+        auto = patch.object(server.desktop_sync, "auto_open_enabled", return_value=True)
+        self.auto = auto.start()
+        self.addCleanup(auto.stop)
+        self.lifecycle = Mock()
+        link = patch.object(server.desktop_sync, "open_thread", self.lifecycle.open)
+        link.start()
+        self.addCleanup(link.stop)
         self.prompt = '--测试 "$(echo hi)"\n第二行'
         self.responses = [
             {"id": 1, "result": {}},
@@ -39,6 +47,9 @@ class AppServerTests(unittest.TestCase):
     def execute(self, events, session=None):
         with patch("subprocess.Popen") as popen:
             process = popen.return_value.__enter__.return_value
+            process.communicate.side_effect = self.lifecycle.communicate
+            self.lifecycle.exit.return_value = False
+            popen.return_value.__exit__.side_effect = self.lifecycle.exit
             process.stdin = io.StringIO()
             responses = self.responses.copy()
             if not session:
@@ -78,11 +89,41 @@ class AppServerTests(unittest.TestCase):
         self.assertEqual(self.execute([message("done", None), completed()], "thread"), ("thread", "done"))
         self.assertEqual(self.requests[2]["method"], "thread/resume")
         self.assertEqual(self.requests[2]["params"]["threadId"], "thread")
+        self.lifecycle.open.assert_not_called()
+
+    def test_private_thread_is_opened_only_after_process_exit(self):
+        user = {"method": "item/completed", "params": {"threadId": "thread", "turnId": "turn",
+                "item": {"type": "userMessage"}}}
+        self.assertEqual(self.execute([user, user, message("ok"), completed()]), ("thread", "ok"))
+        self.assertEqual([c[0] for c in self.lifecycle.mock_calls], ["communicate", "exit", "open"])
+        self.lifecycle.open.assert_called_once_with("thread")
+
+    def test_auto_open_uses_owned_process_even_if_daemon_is_available(self):
+        self.socket.return_value = Path("/example")
+        with patch.object(server, "_connect") as connect:
+            self.assertEqual(self.execute([message("ok"), completed()]), ("thread", "ok"))
+        connect.assert_not_called()
+        self.assertEqual([c[0] for c in self.lifecycle.mock_calls], ["communicate", "exit", "open"])
+        self.lifecycle.open.assert_called_once_with("thread")
+
+    def test_disabled_auto_open_stays_disabled_on_shared_connection_failure(self):
+        self.auto.return_value = False
+        self.socket.return_value = Path("/example")
+        with patch.object(server, "_connect", side_effect=ConnectionError()) as connect, patch("sys.stderr"):
+            self.assertEqual(self.execute([message("ok"), completed()]), ("thread", "ok"))
+        connect.assert_called_once()
+        self.lifecycle.open.assert_not_called()
+
+    def test_uncertain_process_shutdown_preserves_answer_without_opening(self):
+        self.lifecycle.communicate.side_effect = subprocess.TimeoutExpired("codex", 5)
+        self.assertEqual(self.execute([message("ok"), completed()]), ("thread", "ok"))
+        self.lifecycle.open.assert_not_called()
 
     def test_final_answer_in_turn_summary(self):
         event = completed()
         event["params"]["turn"]["items"] = [message("done")["params"]["item"]]
         self.assertEqual(self.execute([event]), ("thread", "done"))
+        self.lifecycle.open.assert_called_once_with("thread")
 
     def test_wrong_session_or_folder_never_receives_prompt(self):
         for session, cwd in [("wrong", self.cwd), ("thread", self.cwd.parent)]:
@@ -99,6 +140,7 @@ class AppServerTests(unittest.TestCase):
                        [message("disconnected")], [{"id": 10, "method": "item/commandExecution/requestApproval"}]):
             with self.subTest(events=events), self.assertRaises(server.TurnError):
                 self.execute(events)
+        self.lifecycle.open.assert_not_called()
 
     def test_rpc_errors_do_not_disclose_request_data(self):
         self.responses[2] = {"id": 2, "error": {"message": self.prompt}}
@@ -112,3 +154,4 @@ class AppServerTests(unittest.TestCase):
             server.run_turn([sys.executable, "-c", "import time; time.sleep(20)"],
                             self.cwd, self.prompt, None, "test", timeout=0.2)
         self.assertEqual(error.exception.code, "execution_timeout")
+        self.lifecycle.open.assert_not_called()
