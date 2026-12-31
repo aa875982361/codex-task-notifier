@@ -9,6 +9,7 @@ import threading
 import codex_app_server
 import desktop_sync
 import projects
+import task_inputs
 import webhook_notify
 import os
 import platform
@@ -21,7 +22,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-AGENT_VERSION = "0.8.0"
+AGENT_VERSION = "0.9.1"
 
 
 def acquire_single_instance_lock():
@@ -176,6 +177,9 @@ class ProjectWorker(threading.Thread):
 
 def execute_project(root, route, job, progress=lambda phase: None):
     """Execute in the locally selected folder. Report only the final message."""
+    # The server expires a running job 3600 s after claim. Reserve one minute
+    # for claim/dispatch latency, process shutdown and the delivery retries.
+    deadline = time.monotonic() + 3540
     base, token = agent_base_and_token(route["webhook"])
     binding = route["binding"]
 
@@ -196,9 +200,18 @@ def execute_project(root, route, job, progress=lambda phase: None):
     cwd = desktop_sync.canonical(cwd)
     source = {}
     try:
-        session, answer = codex_app_server.run_turn(
-            codex_command(), cwd, prompt, session if resume else None, AGENT_VERSION, progress=progress, source=source,
-        )
+        with task_inputs.prepare(base, token, binding, job) as (message, images):
+            if "inputs" in job and projects.match(projects.load(), cwd) != route:
+                return failed("project_changed", "项目绑定已变化，未执行任务")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return failed("execution_timeout", "任务准备超时，未执行任务")
+            session, answer = codex_app_server.run_turn(
+                codex_command(), cwd, message, session if resume else None, AGENT_VERSION,
+                timeout=remaining, progress=progress, source=source, images=images,
+            )
+    except task_inputs.InputError:
+        return failed("input_failed", "附件下载或校验失败，未执行任务，请重新选择附件后提交")
     except codex_app_server.TurnError as error:
         return failed(error.code, str(error))
     except OSError:

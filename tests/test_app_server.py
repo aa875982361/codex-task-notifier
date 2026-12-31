@@ -44,7 +44,7 @@ class AppServerTests(unittest.TestCase):
             {"id": 3, "result": {"turn": {"id": "turn"}}},
         ]
 
-    def execute(self, events, session=None):
+    def execute(self, events, session=None, images=()):
         with patch("subprocess.Popen") as popen:
             process = popen.return_value.__enter__.return_value
             process.communicate.side_effect = self.lifecycle.communicate
@@ -57,7 +57,7 @@ class AppServerTests(unittest.TestCase):
                 responses.insert(-1, {"id": 4, "result": {}})
             process.stdout = io.StringIO("".join(json.dumps(e) + "\n" for e in responses + events))
             try:
-                return server.run_turn(["codex"], self.cwd, self.prompt, session, "test")
+                return server.run_turn(["codex"], self.cwd, self.prompt, session, "test", images=images)
             finally:
                 self.launch = popen.call_args
                 self.requests = [json.loads(line) for line in process.stdin.getvalue().splitlines()]
@@ -84,6 +84,12 @@ class AppServerTests(unittest.TestCase):
         self.assertEqual(self.requests[-1]["params"], {
             "threadId": "thread", "input": [{"type": "text", "text": self.prompt}],
         })
+
+    def test_mobile_image_is_a_local_image_input(self):
+        self.execute([message("done"), completed()], images=["/tmp/mobile.png"])
+        self.assertEqual(self.requests[-1]["params"]["input"], [
+            {"type": "text", "text": self.prompt}, {"type": "localImage", "path": "/tmp/mobile.png"},
+        ])
 
     def test_resume_same_thread_with_legacy_message_phase(self):
         self.assertEqual(self.execute([message("done", None), completed()], "thread"), ("thread", "done"))

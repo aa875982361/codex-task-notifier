@@ -117,7 +117,7 @@ def _wait(client, thread_id, turn_id, progress, source=None):
                 progress("answering")
 
 
-def _run_turn(client, cwd, prompt, session, progress, shared=False):
+def _run_turn(client, cwd, prompt, session, progress, shared=False, images=()):
     options = {"cwd": str(cwd), "sandbox": "workspace-write", "approvalPolicy": "never"}
     if shared:
         options["config"] = {"features.hooks": False}
@@ -145,8 +145,10 @@ def _run_turn(client, cwd, prompt, session, progress, shared=False):
     if not session and not thread.get("name"):
         title = " ".join(prompt.strip().splitlines()[0].split())[:48]
         client.request(4, "thread/name/set", {"threadId": thread_id, "name": title}, optional=True)
+    inputs = [{"type": "text", "text": prompt}]
+    inputs.extend({"type": "localImage", "path": path} for path in images)
     turn_id = client.request(3, "turn/start", {
-        "threadId": thread_id, "input": [{"type": "text", "text": prompt}],
+        "threadId": thread_id, "input": inputs,
     })["turn"]["id"]
     progress("thinking")
     return thread_id, turn_id
@@ -191,7 +193,8 @@ def _recover(path, version, deadline, thread_id, turn_id, source=None):
     raise TurnError("连接中断，请在电脑上核对原会话，未重复提交")
 
 
-def run_turn(command, cwd, prompt, session, version, timeout=3540, progress=lambda phase: None, source=None):
+def run_turn(command, cwd, prompt, session, version, timeout=3540, progress=lambda phase: None, source=None, images=()):
+    deadline = time.monotonic() + timeout
     cwd = desktop_sync.canonical(cwd)
     # Unsubscribing from a shared server can leave an idle thread locked.
     # For automatic handoff, own the process so we can wait for its exit.
@@ -200,7 +203,6 @@ def run_turn(command, cwd, prompt, session, version, timeout=3540, progress=lamb
     if not path and not session and not auto_open and os.name != "nt":
         print("未找到共享服务，任务将独立执行，桌面侧栏可能需要手动刷新。", file=sys.stderr)
     if path:
-        deadline = time.monotonic() + timeout
         try:
             client = _connect(path, version, deadline)
         except Exception:
@@ -208,7 +210,7 @@ def run_turn(command, cwd, prompt, session, version, timeout=3540, progress=lamb
             print("共享服务不可用，使用独立 Codex 连接。", file=sys.stderr)
         else:
             try:
-                ids = _run_turn(client, cwd, prompt, session, progress, shared=True)
+                ids = _run_turn(client, cwd, prompt, session, progress, shared=True, images=images)
                 try:
                     return _wait(client, *ids, progress, source)
                 except OSError:
@@ -218,6 +220,8 @@ def run_turn(command, cwd, prompt, session, version, timeout=3540, progress=lamb
                 raise TurnError("共享服务连接异常，请核对本机会话，未重复提交") from error
             finally:
                 client.transport.close()
+    if time.monotonic() >= deadline:
+        raise TurnError("任务准备超时，未执行任务", "execution_timeout")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CODEX_NOTIFY_", "CODEX_REMOTE_"))}
     for name in ("CODEX_SESSION_ID", "CODEX_THREAD_ID", "CODEX_TOOL_CALL_ID", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE"):
         env.pop(name, None)
@@ -245,11 +249,11 @@ def run_turn(command, cwd, prompt, session, version, timeout=3540, progress=lamb
             timed_out.set()
             terminate()
 
-        timer = threading.Timer(timeout, expire)
+        timer = threading.Timer(max(0, deadline - time.monotonic()), expire)
         timer.start()
         try:
             client = Client(Stdio(process), version)
-            ids = _run_turn(client, cwd, prompt, session, progress)
+            ids = _run_turn(client, cwd, prompt, session, progress, images=images)
             result = _wait(client, *ids, progress, source)
         except (TurnError, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             if timed_out.is_set():
