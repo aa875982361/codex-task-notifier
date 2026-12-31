@@ -22,7 +22,7 @@ class TestInputs(unittest.TestCase):
                     "inputs": [{"name": name, "kind": kind, "sha256": hashlib.sha256(data).hexdigest(),
                                 "size": len(data), "url": "https://invalid.test"} for (name, kind), data
                                in zip(self.files, self.data)]}
-        for target in ["task_inputs.build_opener", "projects.load", "projects.match",
+        for target in ["task_inputs.build_opener", "projects.load", "projects.match", "media_log.log",
                        "codex_hook_agent.request_json", "codex_app_server.run_turn", "webhook_notify.post_json"]:
             mock = patch(target)
             setattr(self, target.split(".")[-1], mock.start())

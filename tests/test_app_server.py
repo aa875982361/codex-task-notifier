@@ -97,6 +97,70 @@ class AppServerTests(unittest.TestCase):
         self.assertEqual(self.requests[2]["params"]["threadId"], "thread")
         self.lifecycle.open.assert_not_called()
 
+    @patch("time.sleep")
+    def test_writer_release_retries_only_resume(self, sleep):
+        self.responses.insert(1, {"id": 2, "error": {"code": -32600,
+            "message": "thread thread already has an active writer"}})
+        self.assertEqual(self.execute([message("done"), completed()], "thread"), ("thread", "done"))
+        sleep.assert_called_once_with(1)
+        self.assertEqual([r["method"] for r in self.requests[2:]],
+                         ["thread/resume", "thread/resume", "turn/start"])
+        self.assertEqual(self.requests[2], self.requests[3])
+
+    @patch("time.sleep")
+    def test_persistent_writer_never_sends_input(self, sleep):
+        busy = {"id": 2, "error": {"message": "thread-store conflict: thread thread already has an active writer"}}
+        self.responses[1:] = [busy] * 7
+        with self.assertRaises(server.TurnError) as error:
+            self.execute([], "thread")
+        self.assertEqual(error.exception.code, "thread_busy")
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [1, 2, 4, 8, 15, 30])
+        self.assertEqual([r["method"] for r in self.requests[2:]], ["thread/resume"] * 7)
+        self.assertNotIn(self.prompt, str(error.exception))
+
+    @patch("time.sleep")
+    def test_other_errors_and_turn_start_are_never_retried(self, sleep):
+        for index, tid in [(2, "other"), (3, "thread")]:
+            self.responses[index] = {"id": index, "error": {
+                "message": f"thread {tid} already has an active writer"}}
+            with self.assertRaises(server.TurnError) as error:
+                self.execute([], "thread")
+            self.assertEqual(error.exception.code, "codex_failed")
+            self.assertEqual(len(self.requests), index + 1)
+            self.responses[2] = {"id": 2, "result": {"thread": {"id": "thread"}, "cwd": str(self.cwd)}}
+        sleep.assert_not_called()
+
+    @patch("time.sleep")
+    def test_shared_retry_checks_activity_and_deadline(self, sleep):
+        idle = {"thread": {"id": "thread", "cwd": str(self.cwd)}}
+        busy = server.TurnError("busy", "thread_busy")
+        active = {"thread": dict(idle["thread"], status={"type": "active"})}
+        client = Mock()
+        client.request.side_effect = [idle, busy, active]
+        progress = []
+        with self.assertRaisesRegex(server.TurnError, "正在执行"):
+            server._run_turn(client, self.cwd, self.prompt, "thread", progress.append, shared=True)
+        self.assertEqual(progress, ["reconnecting"])
+        self.assertEqual([r.args[1] for r in client.request.call_args_list],
+                         ["thread/read", "thread/resume", "thread/read"])
+        client.request.side_effect = [idle, busy]
+        with self.assertRaisesRegex(server.TurnError, "busy"):
+            server._run_turn(client, self.cwd, self.prompt, "thread", progress.append, shared=True,
+                             deadline=server.time.monotonic() + 0.1)
+        sleep.assert_called_once_with(1)
+
+    def test_resume_rejects_thread_activated_after_read(self):
+        thread = {"id": "thread", "cwd": str(self.cwd)}
+        client = Mock()
+        client.request.side_effect = [
+            {"thread": thread},
+            {"thread": dict(thread, status={"type": "active"}), "cwd": str(self.cwd),
+             "sandbox": {"type": "workspaceWrite"}, "approvalPolicy": "never"},
+        ]
+        with self.assertRaisesRegex(server.TurnError, "正在执行"):
+            server._run_turn(client, self.cwd, self.prompt, "thread", Mock(), shared=True)
+        self.assertEqual([r.args[1] for r in client.request.call_args_list], ["thread/read", "thread/resume"])
+
     def test_private_thread_is_opened_only_after_process_exit(self):
         user = {"method": "item/completed", "params": {"threadId": "thread", "turnId": "turn",
                 "item": {"type": "userMessage"}}}

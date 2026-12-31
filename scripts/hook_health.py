@@ -31,7 +31,7 @@ def inspect(command):
         timer = threading.Timer(6, process.kill)
         timer.start()
         try:
-            client = Client(Stdio(process), '0.9.1')
+            client = Client(Stdio(process), '0.11.3')
             return client.request(2, 'hooks/list', {'cwds': [os.getcwd()]})
         finally:
             try:

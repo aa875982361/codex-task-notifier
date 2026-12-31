@@ -13,6 +13,7 @@ from urllib.parse import unquote, urlsplit
 from urllib.request import Request, urlopen
 
 import projects
+import result_crypto
 import turn_media
 from media_log import log, reason
 
@@ -71,6 +72,8 @@ def permitted(path, cwd, session, routes, route):
 
 
 def collect(url, payload, source=None):
+    if result_crypto.encrypted(url):
+        return []
     if payload.get('privacy_mode') or payload.get('event') == 'codex.session.active' or payload.get('hook_event_name') == 'UserPromptSubmit':
         return []
     if os.environ.get('CODEX_NOTIFY_MEDIA') == '0' or not re.fullmatch(r'.*/hooks/codex/[\w-]+', urlsplit(url).path):

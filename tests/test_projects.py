@@ -111,6 +111,29 @@ class ProjectTests(unittest.TestCase):
             "project_binding": route["binding"], "failure_code": "codex_failed", "failure_message": "中断",
         })
 
+    @patch.object(agent, "request_json")
+    @patch.object(webhook, "post_json")
+    @patch.object(agent.codex_app_server, "run_turn")
+    def test_unbind_while_waiting_prevents_submission(self, run, post, request):
+        route = projects.load()[self.shop]
+
+        def waiting(*args, **kwargs):
+            kwargs["progress"]("reconnecting")
+            projects.save({})
+            kwargs["check_binding"]()
+            self.fail("binding check should stop the turn")
+
+        run.side_effect = waiting
+        agent.execute_project(self.shop, route, {"id": "job", "kind": "resume",
+                              "session_id": "thread", "prompt": "private"})
+        post.assert_not_called()
+        self.assertEqual(request.call_args.args[2]["failure_code"], "project_changed")
+        log = (self.home / ".codex/logs/codex-task-media.jsonl").read_text()
+        self.assertIn("reconnecting", log)
+        self.assertIn("project_changed", log)
+        self.assertNotIn("private", log)
+        self.assertNotIn("alice", log)
+
     def test_qr_waits_for_phone_and_retains_other_projects(self):
         import pair_project
         token = "q" * 43
@@ -127,6 +150,56 @@ class ProjectTests(unittest.TestCase):
         self.assertTrue(routes[self.child]["remote"])
         self.assertTrue(routes[self.child]["webhook"].endswith("/" + token))
         self.assertFalse(list(projects.registry().parent.glob("codex-pair-*.png")))
+
+    def test_plain_qr_uses_old_protocol_without_node_and_requires_consent_to_downgrade(self):
+        import pair_project
+        routes = projects.load()
+        routes[self.shop]["webhook"] = "codex+" + routes[self.shop]["webhook"]
+        projects.save(routes)
+        cmd = ["projects.py", "qr", str(self.shop), "--mode", "notify", "--no-open"]
+        with patch.object(pair_project, "post") as post, patch.object(pair_project, "restore") as restore:
+            for flags in (["--replace"], ["--no-encrypt"]):
+                with patch("sys.argv", cmd + flags), self.assertRaisesRegex(ValueError, "--replace --no-encrypt"):
+                    projects.main()
+            with patch("sys.argv", cmd):
+                projects.main()
+            restore.assert_called_once()
+            post.assert_not_called()
+        self.assertNotEqual(self.bind(self.shop, "bob", "--replace", check=False).returncode, 0)
+        self.assertEqual(projects.load(), routes)
+        reply = {"qr": "data:image/png;base64,aW1hZ2U=", "token": "a" * 43,
+                 "expires_in": 300, "mode": "notify", "scope": "project"}
+        status = {"privacy_mode": False, "remote_control_enabled": False}
+        with patch("sys.argv", cmd + ["--replace", "--no-encrypt"]), patch("builtins.print"), \
+                patch.object(pair_project.time, "sleep"), patch("result_crypto.box", side_effect=AssertionError), \
+                patch.object(pair_project, "post", side_effect=[reply, status]) as post:
+            projects.main()
+            self.assertEqual(post.call_args_list[0].args[1], {"mode": "notify", "scope": "project", "name": self.shop.name})
+            self.assertTrue(projects.load()[self.shop]["webhook"].startswith("https://"))
+            self.assertIn("机密", str(self.deliver(self.shop).args[1]))
+
+    def test_machine_encryption_survives_old_replace_and_configure_commands(self):
+        import pair_project
+        path = self.home / ".codex" / "codex-task-notifier.url"
+        url = "https://example.test/hooks/codex/default"
+        path.write_text("codex+" + url)
+        for command in [[sys.executable, str(SCRIPTS / "configure.py")], ["sh", str(SCRIPTS / "configure.sh")]]:
+            if command[0] == "sh" and os.name == "nt":
+                continue
+            result = subprocess.run(command + [url], text=True, capture_output=True)
+            self.assertIn("--no-encrypt", result.stderr)
+            self.assertEqual(path.read_text(), "codex+" + url)
+        cmd = ["projects.py", "qr", "--machine", "--mode", "notify", "--replace", "--no-open"]
+        with patch.dict(os.environ, CODEX_NOTIFY_WEBHOOK_URL="", CODEX_NOTIFY_URL_FILE="", PLUGIN_DATA=""), \
+                patch.object(webhook, "DEFAULT_URL_FILE", path), patch("builtins.print"), \
+                patch.object(pair_project, "invite", return_value=(url + "2", False)) as invite:
+            with patch("sys.argv", cmd), self.assertRaisesRegex(ValueError, "--no-encrypt"):
+                projects.main()
+            invite.assert_not_called()
+            with patch("sys.argv", cmd + ["--no-encrypt"]):
+                projects.main()
+            invite.assert_called_once_with(None, pair_project.DEFAULT_API, "notify", False, machine=True)
+            self.assertEqual(webhook.configured_url(), url + "2")
 
     def test_expired_qr_does_not_replace_previous_binding(self):
         import pair_project
@@ -174,3 +247,51 @@ class ProjectTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "已有默认连接"):
                 projects.main()
         self.assertEqual(projects.load(), before)
+
+    def test_legacy_paste_cannot_replace_encryption_enabled_while_waiting(self):
+        def pasted():
+            routes = projects.load()
+            routes[self.shop]["webhook"] = "codex+" + routes[self.shop]["webhook"]
+            projects.save(routes)
+            return 'CODEX_PROJECT_NOTIFY_URL="https://example.test/hooks/codex/plain"'
+
+        with patch("sys.argv", ["projects.py", "bind", str(self.shop), "--replace"]), \
+                patch("sys.stdin.isatty", return_value=False), patch("sys.stdin.readline", side_effect=pasted):
+            with self.assertRaisesRegex(ValueError, "绑定发生变化"):
+                projects.main()
+        self.assertTrue(projects.load()[self.shop]["webhook"].startswith("codex+"))
+
+    def test_legacy_paste_preserves_other_projects_added_while_waiting(self):
+        def pasted():
+            self.bind(self.child, "child")
+            return 'CODEX_PROJECT_NOTIFY_URL="https://example.test/hooks/codex/plain"'
+
+        with patch("sys.argv", ["projects.py", "bind", str(self.shop), "--replace"]), \
+                patch("sys.stdin.isatty", return_value=False), patch("sys.stdin.readline", side_effect=pasted):
+            projects.main()
+        routes = projects.load()
+        self.assertTrue(routes[self.shop]["webhook"].endswith("/plain"))
+        self.assertIn(self.child, routes)
+
+    def test_desktop_menu_offers_all_modes_before_generating_qr(self):
+        import pair_project
+        for number, mode, secure in [(1, "remote", False), (2, "notify", False), (3, "private", False),
+                                     (4, "remote", True), (5, "notify", True)]:
+            folder = self.child / str(number)
+            folder.mkdir()
+            url = ("codex+" if secure else "") + "https://example.test/hooks/codex/menu" + str(number)
+            if mode == "private":
+                url += "/private"
+            with patch("sys.argv", ["projects.py", "qr", str(folder), "--no-open"]), \
+                    patch("sys.stdin.isatty", return_value=True), patch("builtins.print"), \
+                    patch("builtins.input", return_value=str(number)), patch.object(pair_project, "start_agent"), \
+                    patch.object(pair_project, "invite", return_value=(url, mode == "remote")) as invite:
+                projects.main()
+                invite.assert_called_once_with(folder, pair_project.DEFAULT_API, mode, False,
+                                               **({"encrypt": True} if secure else {}))
+        with patch("sys.stdin.isatty", return_value=True), patch("builtins.print"), \
+                patch("builtins.input", return_value="3"), self.assertRaises(ValueError):
+            pair_project.choose_binding(True)
+        with patch("sys.stdin.isatty", return_value=True), patch("builtins.print"), \
+                patch("builtins.input", return_value="4"), self.assertRaises(ValueError):
+            pair_project.choose_binding(False)

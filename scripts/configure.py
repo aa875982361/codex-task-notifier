@@ -36,6 +36,8 @@ def main() -> int:
 
     destination = args.file.expanduser()
     destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.is_file() and destination.read_text(encoding="utf-8").strip().startswith("codex+"):
+        parser.error("Encrypted connection exists. To switch, use projects.py qr --machine --replace --no-encrypt --mode notify")
     destination.write_text(args.url.strip() + "\n", encoding="utf-8")
     os.chmod(destination, 0o600)
     print(f"Webhook URL saved to {destination}")

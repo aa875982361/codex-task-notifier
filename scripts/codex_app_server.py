@@ -13,6 +13,8 @@ import sys
 import desktop_sync
 import turn_media
 
+WRITER_DELAYS = (1, 2, 4, 8, 15, 30)
+
 
 class TurnError(Exception):
     def __init__(self, message, code="codex_failed"):
@@ -68,6 +70,12 @@ class Client:
             if "error" in event:
                 if optional:
                     return None
+                error = event["error"]
+                if method == "thread/resume" and isinstance(error, dict):
+                    conflict = f"thread {params['threadId']} already has an active writer"
+                    if error.get("message") in (conflict, "thread-store conflict: " + conflict):
+                        raise TurnError("原会话仍被其他 Codex 进程占用，本次未提交。请完全退出占用会话的桌面端后重试。",
+                                        "thread_busy")
                 raise TurnError(f"Codex {method} 失败，请检查本机会话、登录与 CLI 版本")
             return event["result"]
 
@@ -117,18 +125,37 @@ def _wait(client, thread_id, turn_id, progress, source=None):
                 progress("answering")
 
 
-def _run_turn(client, cwd, prompt, session, progress, shared=False, images=()):
-    options = {"cwd": str(cwd), "sandbox": "workspace-write", "approvalPolicy": "never"}
-    if shared:
-        options["config"] = {"features.hooks": False}
-        if session:
+def _resume(client, cwd, session, options, shared, deadline, progress, check_binding):
+    # Retry only an explicit refusal before turn/start. Never replay a prompt.
+    delays = iter(WRITER_DELAYS)
+    while True:
+        if shared:
             current = client.request(6, "thread/read", {"threadId": session})["thread"]
             if current["id"] != session or desktop_sync.canonical(current["cwd"]) != cwd:
                 raise TurnError("会话或项目目录不匹配", "wrong_session")
             if current.get("status", {}).get("type") == "active":
                 raise TurnError("原会话正在执行，请完成后再继续")
+        try:
+            return client.request(2, "thread/resume", dict(options, threadId=session, excludeTurns=True))
+        except TurnError as error:
+            delay = next(delays, None)
+            if error.code != "thread_busy" or delay is None or time.monotonic() + delay >= deadline:
+                raise
+            progress("reconnecting")
+            time.sleep(delay)
+            if time.monotonic() >= deadline:
+                raise
+            if check_binding:
+                check_binding()
+
+
+def _run_turn(client, cwd, prompt, session, progress, shared=False, images=(),
+              deadline=float("inf"), check_binding=None):
+    options = {"cwd": str(cwd), "sandbox": "workspace-write", "approvalPolicy": "never"}
+    if shared:
+        options["config"] = {"features.hooks": False}
     if session:
-        result = client.request(2, "thread/resume", dict(options, threadId=session, excludeTurns=True))
+        result = _resume(client, cwd, session, options, shared, deadline, progress, check_binding)
     else:
         project = desktop_sync.project_id(client.request, cwd)
         if project:
@@ -142,6 +169,10 @@ def _run_turn(client, cwd, prompt, session, progress, shared=False, images=()):
         raise TurnError("会话或项目目录不匹配", "wrong_session")
     if shared and (result["sandbox"]["type"] != "workspaceWrite" or result["approvalPolicy"] != "never"):
         raise TurnError("共享会话的执行权限不匹配，未发送任务")
+    if session and thread.get("status", {}).get("type") == "active":
+        raise TurnError("原会话正在执行，请完成后再继续")
+    if check_binding:
+        check_binding()
     if not session and not thread.get("name"):
         title = " ".join(prompt.strip().splitlines()[0].split())[:48]
         client.request(4, "thread/name/set", {"threadId": thread_id, "name": title}, optional=True)
@@ -193,7 +224,8 @@ def _recover(path, version, deadline, thread_id, turn_id, source=None):
     raise TurnError("连接中断，请在电脑上核对原会话，未重复提交")
 
 
-def run_turn(command, cwd, prompt, session, version, timeout=3540, progress=lambda phase: None, source=None, images=()):
+def run_turn(command, cwd, prompt, session, version, timeout=3540, progress=lambda phase: None, source=None,
+             images=(), check_binding=None):
     deadline = time.monotonic() + timeout
     cwd = desktop_sync.canonical(cwd)
     # Unsubscribing from a shared server can leave an idle thread locked.
@@ -210,7 +242,8 @@ def run_turn(command, cwd, prompt, session, version, timeout=3540, progress=lamb
             print("共享服务不可用，使用独立 Codex 连接。", file=sys.stderr)
         else:
             try:
-                ids = _run_turn(client, cwd, prompt, session, progress, shared=True, images=images)
+                ids = _run_turn(client, cwd, prompt, session, progress, shared=True, images=images,
+                                deadline=deadline, check_binding=check_binding)
                 try:
                     return _wait(client, *ids, progress, source)
                 except OSError:
@@ -253,7 +286,8 @@ def run_turn(command, cwd, prompt, session, version, timeout=3540, progress=lamb
         timer.start()
         try:
             client = Client(Stdio(process), version)
-            ids = _run_turn(client, cwd, prompt, session, progress, images=images)
+            ids = _run_turn(client, cwd, prompt, session, progress, images=images,
+                            deadline=deadline, check_binding=check_binding)
             result = _wait(client, *ids, progress, source)
         except (TurnError, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             if timed_out.is_set():

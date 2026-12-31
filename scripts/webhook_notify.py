@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import projects
+import result_crypto
 import task_media
 from media_log import log, reason
 import hashlib
@@ -54,7 +55,7 @@ def configured_url() -> str:
 
 
 def validate_url(value: str) -> str:
-    parsed = urlparse(value)
+    parsed = urlparse(result_crypto.transport(value))
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise ValueError("webhook URL must be an absolute http:// or https:// URL")
     return value
@@ -138,11 +139,19 @@ def start_media(url, payload, files, ack):
 
 
 def post_json(url: str, payload: Mapping[str, Any], timeout: float = 7, request_id: str = "", source=None) -> int:
-    try:
-        files = task_media.collect(url, payload, source)
-    except Exception as exc:
-        log('collection_failed', reason=reason(exc))
+    if result_crypto.encrypted(url):
+        try:
+            payload = result_crypto.protect(projects.token_of(url), payload)
+        except Exception:
+            raise RuntimeError("结果加密失败，已停止投递") from None
+        url = result_crypto.transport(url)
         files = []
+    else:
+        try:
+            files = task_media.collect(url, payload, source)
+        except Exception as exc:
+            log('collection_failed', reason=reason(exc))
+            files = []
     payload = media_manifest(payload, files)
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     headers = {
@@ -237,7 +246,7 @@ def main() -> int:
         else:
             if is_privacy_url(url):
                 payload = make_privacy_payload(event)
-            elif not route and "--native" in sys.argv:
+            elif not route and "--native" in sys.argv and not result_crypto.encrypted(url):
                 # Preserve the original Stop payload for existing global integrations.
                 payload = event
             else:

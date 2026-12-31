@@ -8,7 +8,9 @@ import shutil
 import threading
 import codex_app_server
 import desktop_sync
+import media_log
 import projects
+import result_crypto
 import task_inputs
 import webhook_notify
 import os
@@ -22,7 +24,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-AGENT_VERSION = "0.9.1"
+AGENT_VERSION = "0.11.3"
 
 
 def acquire_single_instance_lock():
@@ -58,7 +60,7 @@ def configured_url() -> str:
 
 
 def agent_base_and_token(webhook_url: str) -> tuple[str, str]:
-    parsed = urlparse(webhook_url)
+    parsed = urlparse(result_crypto.transport(webhook_url))
     parts = [part for part in parsed.path.split("/") if part]
     try:
         hook_index = parts.index("hooks")
@@ -152,7 +154,7 @@ def execute_job(base: str, token: str, job: dict) -> None:
     except FileNotFoundError:
         fail_job(base, token, job["id"], "codex_not_found", "未找到 Codex CLI")
     except OSError as error:
-        fail_job(base, token, job["id"], "codex_failed", str(error))
+        fail_job(base, token, job["id"], "codex_failed", "本地命令执行失败" if result_crypto.encrypted(configured_url()) else str(error))
     else:
         if result.returncode != 0:
             fail_job(base, token, job["id"], "codex_failed",
@@ -182,8 +184,19 @@ def execute_project(root, route, job, progress=lambda phase: None):
     deadline = time.monotonic() + 3540
     base, token = agent_base_and_token(route["webhook"])
     binding = route["binding"]
+    phase = "starting"
+
+    def report(value):
+        nonlocal phase
+        if value != phase and (value == "reconnecting" or phase == "reconnecting"):
+            media_log.log("job_phase", job=job["id"], phase=value)
+        phase = value
+        progress(value)
 
     def failed(code, message):
+        media_log.log("job_failed", job=job["id"], phase=phase, code=code)
+        if result_crypto.encrypted(route["webhook"]):
+            message = "加密任务未完成，请检查电脑上的任务记录"
         request_json(f"{base}/jobs/{job['id']}/failed", token, {
             "project_binding": binding, "failure_code": code, "failure_message": message,
         })
@@ -198,17 +211,28 @@ def execute_project(root, route, job, progress=lambda phase: None):
     if not route["remote"] or not cwd.is_absolute() or not cwd.is_dir() or projects.match(projects.load(), cwd) != route:
         return failed("project_changed", "项目目录已变更或解除绑定")
     cwd = desktop_sync.canonical(cwd)
+
+    def check_binding():
+        try:
+            if cwd.is_dir() and projects.match(projects.load(), cwd) == route:
+                return
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        raise codex_app_server.TurnError("项目绑定已变化，未执行任务", "project_changed")
+
     source = {}
     try:
+        if "inputs" in job and result_crypto.encrypted(route["webhook"]):
+            return failed("input_failed", "加密连接禁用附件")
         with task_inputs.prepare(base, token, binding, job) as (message, images):
-            if "inputs" in job and projects.match(projects.load(), cwd) != route:
-                return failed("project_changed", "项目绑定已变化，未执行任务")
+            if "inputs" in job:
+                check_binding()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return failed("execution_timeout", "任务准备超时，未执行任务")
             session, answer = codex_app_server.run_turn(
                 codex_command(), cwd, message, session if resume else None, AGENT_VERSION,
-                timeout=remaining, progress=progress, source=source, images=images,
+                timeout=remaining, progress=report, source=source, images=images, check_binding=check_binding,
             )
     except task_inputs.InputError:
         return failed("input_failed", "附件下载或校验失败，未执行任务，请重新选择附件后提交")
@@ -218,7 +242,7 @@ def execute_project(root, route, job, progress=lambda phase: None):
         return failed("codex_not_found", "无法启动 Codex CLI")
     if projects.match(projects.load(), cwd) != route:
         return failed("project_changed", "项目绑定已变化，未发送结果")
-    progress("delivering")
+    report("delivering")
     payload = webhook_notify.make_payload({"session_id": session, "turn_id": job["id"],
         "cwd": str(cwd), "last_assistant_message": answer})
     for attempt in range(3):
@@ -236,6 +260,9 @@ def poll(base, token, metadata, root, route, running, *, draining=False):
         worker = running.get(root)
         if isinstance(worker, ProjectWorker) and worker.is_alive() and worker.binding == route["binding"]:
             metadata["progress"] = worker.progress()
+    secure = result_crypto.encrypted(route.get("webhook", "") if route else configured_url())
+    if secure:
+        metadata = dict(metadata, encrypted_results=True)
     status, detail = request_json(f"{base}/heartbeat", token, metadata, timeout=5)
     if status != 200:
         return status
@@ -246,6 +273,15 @@ def poll(base, token, metadata, root, route, running, *, draining=False):
     status, detail = request_json(f"{base}/jobs/claim", token, metadata, timeout=5)
     if status == 200 and detail and detail.get("job"):
         job = detail["job"]
+        if secure and (not route or job.get("kind") == "resume"):
+            try:
+                job = result_crypto.resolve(token, job)
+            except (OSError, ValueError, KeyError, TypeError):
+                request_json(f"{base}/jobs/{job['id']}/failed", token, {
+                    **({"project_binding": route["binding"]} if route else {}),
+                    "failure_code": "cwd_not_found", "failure_message": "本地加密会话信息不可用",
+                })
+                return status
         if route:
             thread = ProjectWorker(root, route, job)
         else:
