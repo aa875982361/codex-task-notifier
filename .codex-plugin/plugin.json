@@ -1,21 +1,22 @@
 {
   "name": "codex-task-notifier",
   "version": "0.12.0",
-  "description": "Send completed Codex task notifications with an optional privacy mode.",
+  "description": "通过微信小程序远程使用 Codex，支持多人同时操作不同项目，无需复杂配置。",
   "author": {
     "name": "Codex Hook"
   },
   "interface": {
     "displayName": "Codex Task Notifier",
-    "shortDescription": "Forward task completions with optional local redaction.",
-    "longDescription": "Posts Codex completion and session-activity events to the default webhook or a folder-specific webhook. Project agents can start and resume tasks. Authorized mobile replies are queued in the original Codex session. Privacy mode remains notification-only.",
+    "shortDescription": "用微信远程操作 Codex，支持多人共用",
+    "longDescription": "一个 Codex，多人同时用。每人用微信扫码绑定各自的项目，就能在手机上发任务、收提醒、看结果，无需复杂配置。",
     "developerName": "Codex Hook",
     "category": "Productivity",
     "capabilities": [
-      "Task completion webhook",
-      "Same-session reminder cancellation",
-      "Optional mobile replies via codex queue"
+      "多人共用",
+      "远程发任务",
+      "继续对话",
+      "微信提醒"
     ],
-    "defaultPrompt": "请先让我选择绑定范围（这台电脑上的整个 Codex 或单个项目），再选模式（仅通知、远程任务或隐私通知，前两种可选结果加密）。整个 Codex 用 --machine，单个项目用项目绝对路径。保留已有连接，按插件 README 在电脑上显示二维码并等待扫码确认。"
+    "defaultPrompt": "请按插件 README 引导我扫码绑定微信，保留已有连接。开启远程任务前，请说明风险并让我确认权限。"
   }
 }
