@@ -80,7 +80,8 @@ class DesktopTests(unittest.TestCase):
         client = Mock()
         client.request.side_effect = [
             {"data": [{"id": "shop", "roots": [{"path": str(self.cwd)}]}]},
-            {"thread": thread, "cwd": str(self.cwd)}, None, {"turn": {"id": "turn"}},
+            {"thread": thread, "cwd": str(self.cwd), "sandbox": {"type": "workspaceWrite"},
+             "approvalPolicy": "never"}, None, {"turn": {"id": "turn"}},
         ]
         with patch.object(desktop, "open_thread") as opened:
             ids = server._run_turn(client, self.cwd, " 新任务  一\n正文", None, Mock())

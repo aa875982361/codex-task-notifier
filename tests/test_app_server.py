@@ -40,11 +40,12 @@ class AppServerTests(unittest.TestCase):
         self.responses = [
             {"id": 1, "result": {}},
             {"method": "thread/started", "params": {}},
-            {"id": 2, "result": {"thread": {"id": "thread"}, "cwd": str(self.cwd)}},
+            {"id": 2, "result": {"thread": {"id": "thread"}, "cwd": str(self.cwd),
+                                 "sandbox": {"type": "workspaceWrite"}, "approvalPolicy": "never"}},
             {"id": 3, "result": {"turn": {"id": "turn"}}},
         ]
 
-    def execute(self, events, session=None, images=()):
+    def execute(self, events, session=None, images=(), permission="custom"):
         with patch("subprocess.Popen") as popen:
             process = popen.return_value.__enter__.return_value
             process.communicate.side_effect = self.lifecycle.communicate
@@ -57,7 +58,8 @@ class AppServerTests(unittest.TestCase):
                 responses.insert(-1, {"id": 4, "result": {}})
             process.stdout = io.StringIO("".join(json.dumps(e) + "\n" for e in responses + events))
             try:
-                return server.run_turn(["codex"], self.cwd, self.prompt, session, "test", images=images)
+                return server.run_turn(["codex"], self.cwd, self.prompt, session, "test",
+                                       images=images, permission=permission)
             finally:
                 self.launch = popen.call_args
                 self.requests = [json.loads(line) for line in process.stdin.getvalue().splitlines()]
@@ -84,6 +86,34 @@ class AppServerTests(unittest.TestCase):
         self.assertEqual(self.requests[-1]["params"], {
             "threadId": "thread", "input": [{"type": "text", "text": self.prompt}],
         })
+
+    def test_full_access_uses_named_preset_for_start_and_resume(self):
+        self.responses[2]["result"].update(sandbox={"type": "dangerFullAccess"},
+                                           activePermissionProfile={"id": ":danger-full-access"})
+        for session in (None, "thread"):
+            self.execute([message("ok"), completed()], session, permission="full-access")
+            params = self.requests[2 if session else 3]["params"]
+            self.assertEqual(params["permissions"], ":danger-full-access")
+            self.assertEqual(params["approvalPolicy"], "never")
+            self.assertNotIn("sandbox", params)
+
+    def test_mismatched_permissions_never_receive_input(self):
+        full = dict(self.responses[2]["result"], sandbox={"type": "dangerFullAccess"},
+                    activePermissionProfile={"id": ":danger-full-access"})
+        for shared in (False, True):
+            for permission, result in [
+                ("custom", full), ("full-access", self.responses[2]["result"]),
+                ("full-access", dict(full, approvalPolicy="on-request")),
+                ("full-access", dict(full, activePermissionProfile=None)),
+            ]:
+                client = Mock()
+                client.request.side_effect = [None, result]
+                with self.assertRaisesRegex(server.TurnError, "权限"):
+                    server._run_turn(client, self.cwd, self.prompt, None, Mock(),
+                                     shared=shared, permission=permission)
+                self.assertEqual(client.request.call_args.args[1], "thread/start")
+        with self.assertRaisesRegex(server.TurnError, "未知"):
+            self.execute([], permission="other")
 
     def test_mobile_image_is_a_local_image_input(self):
         self.execute([message("done"), completed()], images=["/tmp/mobile.png"])
@@ -127,7 +157,8 @@ class AppServerTests(unittest.TestCase):
                 self.execute([], "thread")
             self.assertEqual(error.exception.code, "codex_failed")
             self.assertEqual(len(self.requests), index + 1)
-            self.responses[2] = {"id": 2, "result": {"thread": {"id": "thread"}, "cwd": str(self.cwd)}}
+            self.responses[2] = {"id": 2, "result": {"thread": {"id": "thread"}, "cwd": str(self.cwd),
+                                                      "sandbox": {"type": "workspaceWrite"}, "approvalPolicy": "never"}}
         sleep.assert_not_called()
 
     @patch("time.sleep")

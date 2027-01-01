@@ -87,8 +87,10 @@ class ProjectTests(unittest.TestCase):
     @patch.object(agent.codex_app_server, "run_turn", return_value=("thread", "answer"))
     def test_project_execution_ignores_injected_root_and_checks_resume(self, run, post, request):
         route = projects.load()[self.shop]
-        job = {"id": "job", "kind": "new", "prompt": "$(echo hi)", "cwd": str(self.home), "session_id": "injected"}
+        job = {"id": "job", "kind": "new", "prompt": "$(echo hi)", "cwd": str(self.home),
+               "session_id": "injected", "permission": "full-access"}
         agent.execute_project(self.shop, route, job)
+        self.assertEqual(run.call_args.kwargs["permission"], "custom")
         self.assertEqual(run.call_args.args[1:4], (self.shop, job["prompt"], None))
         self.assertEqual(post.call_args.kwargs["request_id"], "job")
         self.assertEqual(post.call_args.args[1]["task"]["session_id"], "thread")
@@ -134,13 +136,79 @@ class ProjectTests(unittest.TestCase):
         self.assertNotIn("private", log)
         self.assertNotIn("alice", log)
 
+    @patch.object(agent, "request_json")
+    @patch.object(webhook, "post_json")
+    @patch.object(agent.codex_app_server, "run_turn", return_value=("thread", "ok"))
+    def test_change_permission_locally_without_rebinding(self, run, post, request):
+        self.bind(self.child, "bob")
+        before = projects.load()
+        cmd = ["projects.py", "permission", str(self.shop)]
+        with patch("sys.argv", ["projects.py", "permission"]), patch("sys.stdin.isatty", return_value=True), \
+                patch("builtins.input", side_effect=["1", "2"]), patch("builtins.print"):
+            projects.main()
+        routes = projects.load()
+        self.assertEqual(routes[self.child], before[self.child])
+        self.assertEqual(routes[self.shop], dict(before[self.shop], permission="full-access"))
+        with patch("sys.argv", ["projects.py", "list"]), patch("builtins.print") as show:
+            projects.main()
+            self.assertIn("完全访问", str(show.call_args_list))
+            self.assertIn("自定义权限", str(show.call_args_list))
+        for kind in ("new", "resume"):
+            job = {"id": "job", "kind": kind, "session_id": "thread", "prompt": "hi", "permission": "custom"}
+            agent.execute_project(self.shop, routes[self.shop], job)
+            self.assertEqual(run.call_args.kwargs["permission"], "full-access")
+        with patch("sys.argv", cmd + ["--permission", "custom"]), patch("builtins.print"):
+            projects.main()
+        self.assertEqual(projects.load()[self.shop], dict(before[self.shop], permission="custom"))
+        agent.execute_project(self.shop, routes[self.shop], job)
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(request.call_args.args[2]["failure_code"], "project_changed")
+        self.assertEqual(post.call_count, 2)
+
+    @patch.object(agent, "request_json")
+    @patch.object(webhook, "post_json")
+    @patch.object(agent.codex_app_server, "run_turn")
+    def test_permission_change_during_execution_preserves_delivery(self, run, post, request):
+        def finish(*args, **kwargs):
+            kwargs["check_binding"]()
+            routes = projects.load()
+            routes[self.shop]["permission"] = "custom"
+            projects.save(routes)
+            return "thread", "answer"
+
+        routes = projects.load()
+        routes[self.shop]["permission"] = "full-access"
+        projects.save(routes)
+        run.side_effect = finish
+        agent.execute_project(self.shop, routes[self.shop], {"id": "job", "kind": "new", "prompt": "hi"})
+        post.assert_called_once()
+        request.assert_not_called()
+
+    def test_permission_rejects_wrong_scope_and_cancel_before_pairing(self):
+        import pair_project
+        before = projects.load()
+        with patch.object(pair_project, "invite") as invite, patch("sys.stderr"), patch("builtins.print"):
+            for args in (["qr", "--machine", "--mode", "remote"], ["qr", str(self.child), "--mode", "notify"],
+                         ["restore", str(self.shop)], ["bind", str(self.shop)]):
+                with patch("sys.argv", ["projects.py", *args, "--permission", "full-access"]), self.assertRaises(SystemExit):
+                    projects.main()
+            with patch("sys.argv", ["projects.py", "qr", str(self.child), "--mode", "remote"]), \
+                    patch("sys.stdin.isatty", return_value=True), patch("builtins.input", return_value=""), \
+                    self.assertRaisesRegex(ValueError, "取消"):
+                projects.main()
+            invite.assert_not_called()
+        self.assertEqual(projects.load(), before)
+        with self.assertRaises(ValueError):
+            projects.permission_of({"permission": True})
+
     def test_qr_waits_for_phone_and_retains_other_projects(self):
         import pair_project
         token = "q" * 43
         response = {"qr": "data:image/png;base64,aW1hZ2U=", "token": token, "expires_in": 300, "mode": "remote", "scope": "project"}
         with patch.object(pair_project, "post", side_effect=[response, None, {"privacy_mode": False, "remote_control_enabled": True}]) as post, \
                 patch.object(pair_project, "start_agent") as agent_start, patch.object(pair_project.time, "sleep"), \
-                patch("sys.argv", ["projects.py", "qr", str(self.child), "--mode", "remote", "--no-open"]), patch("builtins.print"):
+                patch("sys.argv", ["projects.py", "qr", str(self.child), "--mode", "remote", "--no-open"]), \
+                patch("sys.stdin.isatty", return_value=False), patch("builtins.print"):
             projects.main()
             self.assertEqual(post.call_args_list[0].args[1], {"name": "child", "mode": "remote", "scope": "project"})
             self.assertEqual(post.call_args.args[2], token)
@@ -148,6 +216,7 @@ class ProjectTests(unittest.TestCase):
         routes = projects.load()
         self.assertIn(self.shop, routes)
         self.assertTrue(routes[self.child]["remote"])
+        self.assertEqual(routes[self.child]["permission"], "custom")
         self.assertTrue(routes[self.child]["webhook"].endswith("/" + token))
         self.assertFalse(list(projects.registry().parent.glob("codex-pair-*.png")))
 
@@ -205,7 +274,8 @@ class ProjectTests(unittest.TestCase):
         import pair_project
         before = projects.load()
         with patch.object(pair_project, "post", return_value={"token": "q" * 43, "qr": "data:image/png;base64,aW1hZ2U=", "expires_in": 0, "mode": "remote", "scope": "project"}), \
-                patch("sys.argv", ["projects.py", "qr", str(self.shop), "--replace", "--mode", "remote", "--no-open"]), patch("builtins.print"):
+                patch("sys.argv", ["projects.py", "qr", str(self.shop), "--replace", "--mode", "remote",
+                                   "--permission", "full-access", "--no-open"]), patch("builtins.print"):
             with self.assertRaisesRegex(ValueError, "过期"):
                 projects.main()
         self.assertEqual(projects.load(), before)
@@ -321,9 +391,11 @@ class ProjectTests(unittest.TestCase):
                 url += "/private"
             with patch("sys.argv", ["projects.py", "qr", str(folder), "--no-open"]), \
                     patch("sys.stdin.isatty", return_value=True), patch("builtins.print"), \
-                    patch("builtins.input", return_value=str(number)), patch.object(pair_project, "start_agent"), \
+                    patch("builtins.input", side_effect=[str(number), "2"] if mode == "remote" else [str(number)]), \
+                    patch.object(pair_project, "start_agent"), \
                     patch.object(pair_project, "invite", return_value=(url, mode == "remote")) as invite:
                 projects.main()
+                self.assertEqual(projects.load()[folder].get("permission"), "full-access" if mode == "remote" else None)
                 invite.assert_called_once_with(folder, pair_project.DEFAULT_API, mode, False,
                                                **({"encrypt": True} if secure else {}))
         with patch("sys.stdin.isatty", return_value=True), patch("builtins.print"), \

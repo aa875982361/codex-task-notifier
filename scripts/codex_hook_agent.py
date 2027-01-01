@@ -24,7 +24,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-AGENT_VERSION = "0.12.0"
+AGENT_VERSION = "0.13.0"
 
 
 def acquire_single_instance_lock():
@@ -211,6 +211,10 @@ def execute_project(root, route, job, progress=lambda phase: None):
     if not route["remote"] or not cwd.is_absolute() or not cwd.is_dir() or projects.match(projects.load(), cwd) != route:
         return failed("project_changed", "项目目录已变更或解除绑定")
     cwd = desktop_sync.canonical(cwd)
+    try:
+        permission = projects.permission_of(route)
+    except ValueError as error:
+        return failed("project_changed", str(error))
 
     def check_binding():
         try:
@@ -232,6 +236,7 @@ def execute_project(root, route, job, progress=lambda phase: None):
                 return failed("execution_timeout", "任务准备超时，未执行任务")
             session, answer = codex_app_server.run_turn(
                 codex_command(), cwd, message, session if resume else None, AGENT_VERSION,
+                permission=permission,
                 timeout=remaining, progress=report, source=source, images=images, check_binding=check_binding,
             )
     except task_inputs.InputError:
@@ -240,7 +245,9 @@ def execute_project(root, route, job, progress=lambda phase: None):
         return failed(error.code, str(error))
     except OSError:
         return failed("codex_not_found", "无法启动 Codex CLI")
-    if projects.match(projects.load(), cwd) != route:
+    # A local permission change affects future submissions, not delivery of this result.
+    current = projects.match(projects.load(), cwd)
+    if not current or dict(current, permission=None) != dict(route, permission=None):
         return failed("project_changed", "项目绑定已变化，未发送结果")
     report("delivering")
     payload = webhook_notify.make_payload({"session_id": session, "turn_id": job["id"],

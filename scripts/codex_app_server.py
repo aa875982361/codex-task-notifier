@@ -14,6 +14,7 @@ import desktop_sync
 import turn_media
 
 WRITER_DELAYS = (1, 2, 4, 8, 15, 30)
+FULL_ACCESS_PROFILE = ":danger-full-access"
 
 
 class TurnError(Exception):
@@ -150,8 +151,17 @@ def _resume(client, cwd, session, options, shared, deadline, progress, check_bin
 
 
 def _run_turn(client, cwd, prompt, session, progress, shared=False, images=(),
-              deadline=float("inf"), check_binding=None):
-    options = {"cwd": str(cwd), "sandbox": "workspace-write", "approvalPolicy": "never"}
+              deadline=float("inf"), check_binding=None, permission="custom"):
+    options = {"cwd": str(cwd), "approvalPolicy": "never"}
+    if permission == "full-access":
+        # The named preset also identifies this permission choice to the desktop.
+        options["permissions"] = FULL_ACCESS_PROFILE
+        expected_sandbox = "dangerFullAccess"
+    elif permission == "custom":
+        options["sandbox"] = "workspace-write"
+        expected_sandbox = "workspaceWrite"
+    else:
+        raise TurnError("未知的项目会话权限，未发送任务")
     if shared:
         options["config"] = {"features.hooks": False}
     if session:
@@ -167,8 +177,11 @@ def _run_turn(client, cwd, prompt, session, progress, shared=False, images=(),
             or desktop_sync.canonical(result["cwd"]) != cwd
             or (options.get("projectId") and thread.get("projectId") != options["projectId"])):
         raise TurnError("会话或项目目录不匹配", "wrong_session")
-    if shared and (result["sandbox"]["type"] != "workspaceWrite" or result["approvalPolicy"] != "never"):
-        raise TurnError("共享会话的执行权限不匹配，未发送任务")
+    if ((result.get("sandbox") or {}).get("type") != expected_sandbox
+            or result.get("approvalPolicy") != "never"
+            or (permission == "full-access"
+                and (result.get("activePermissionProfile") or {}).get("id") != FULL_ACCESS_PROFILE)):
+        raise TurnError("Codex 会话权限与项目配置不匹配，未发送任务，请检查 CLI 版本和权限限制")
     if session and thread.get("status", {}).get("type") == "active":
         raise TurnError("原会话正在执行，请完成后再继续")
     if check_binding:
@@ -225,7 +238,7 @@ def _recover(path, version, deadline, thread_id, turn_id, source=None):
 
 
 def run_turn(command, cwd, prompt, session, version, timeout=3540, progress=lambda phase: None, source=None,
-             images=(), check_binding=None):
+             images=(), check_binding=None, permission="custom"):
     deadline = time.monotonic() + timeout
     cwd = desktop_sync.canonical(cwd)
     # Unsubscribing from a shared server can leave an idle thread locked.
@@ -243,7 +256,7 @@ def run_turn(command, cwd, prompt, session, version, timeout=3540, progress=lamb
         else:
             try:
                 ids = _run_turn(client, cwd, prompt, session, progress, shared=True, images=images,
-                                deadline=deadline, check_binding=check_binding)
+                                deadline=deadline, check_binding=check_binding, permission=permission)
                 try:
                     return _wait(client, *ids, progress, source)
                 except OSError:
@@ -287,7 +300,7 @@ def run_turn(command, cwd, prompt, session, version, timeout=3540, progress=lamb
         try:
             client = Client(Stdio(process), version)
             ids = _run_turn(client, cwd, prompt, session, progress, images=images,
-                            deadline=deadline, check_binding=check_binding)
+                            deadline=deadline, check_binding=check_binding, permission=permission)
             result = _wait(client, *ids, progress, source)
         except (TurnError, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             if timed_out.is_set():

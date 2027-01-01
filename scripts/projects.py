@@ -15,6 +15,15 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
+PERMISSIONS = {"custom": "自定义权限", "full-access": "完全访问"}
+
+
+def permission_of(route):
+    value = route.get("permission", "custom")
+    if not isinstance(value, str) or value not in PERMISSIONS:
+        raise ValueError("未知的项目会话权限")
+    return value
+
 
 def registry():
     return Path.home() / ".codex" / "codex-task-projects.json"
@@ -101,6 +110,8 @@ def restore_existing(args, url, root):
     if encrypted and args.replace and args.encrypt is None:
         raise ValueError("已有加密连接。恢复请用 restore，改为普通连接请明确使用 --replace --no-encrypt")
     if args.action == "restore" or encrypted:
+        if args.permission:
+            raise ValueError("恢复不会更改会话权限，请单独使用 permission 命令")
         pair_project.restore(url or "", root, args.machine, args.mode, not args.no_open)
         return True
     return False
@@ -109,10 +120,17 @@ def restore_existing(args, url, root):
 def new_pairing(args, root):
     import pair_project
     mode, encrypt = (args.mode, args.encrypt) if args.mode else pair_project.choose_binding(args.encrypt)
+    permission = None
+    if not args.machine and mode == "remote":
+        permission = args.permission or (pair_project.choose_permission() if sys.stdin.isatty() else "custom")
+        print("项目远程任务权限（新建和续聊）：", PERMISSIONS[permission])
+    elif args.permission:
+        raise ValueError("仅单个项目的远程任务支持设置会话权限")
     options = {"machine": True} if args.machine else {}
     if encrypt:
         options["encrypt"] = True
-    return pair_project.invite(root, args.api or pair_project.DEFAULT_API, mode, not args.no_open, **options)
+    url, remote = pair_project.invite(root, args.api or pair_project.DEFAULT_API, mode, not args.no_open, **options)
+    return url, remote, permission
 
 
 def pair_machine(args):
@@ -129,7 +147,7 @@ def pair_machine(args):
         raise ValueError("整机连接由插件数据目录指定，请先检查原连接")
     if current and not args.replace:
         raise ValueError("该电脑已有默认连接，如需替换请确认后使用 --replace")
-    url, remote = new_pairing(args, None)
+    url, remote, _ = new_pairing(args, None)
     with binding_lock():
         if (path.read_bytes() if path.exists() else None) != previous or configured_url() != current:
             raise ValueError("等待扫码期间整机连接发生变化，已停止替换")
@@ -142,9 +160,39 @@ def pair_machine(args):
     print("已绑定本机的整个 Codex，单独绑定的项目仍使用原连接。")
 
 
+def change_permission(root, original, permission):
+    import pair_project
+    if not original or not original["remote"]:
+        raise ValueError("请指定已绑定远程任务的项目根目录")
+    if not permission:
+        if not sys.stdin.isatty():
+            raise ValueError("请指定 --permission custom 或 --permission full-access")
+        print(root, "当前权限：", PERMISSIONS[permission_of(original)])
+        permission = pair_project.choose_permission()
+    with binding_lock():
+        routes = load()
+        if routes.get(root) != original:
+            raise ValueError("项目绑定已变化，请重新确认权限")
+        routes[root]["permission"] = permission
+        save(routes)
+    print(root, "后续远程任务（新建和续聊）：", PERMISSIONS[permission])
+
+
+def choose_remote_project(routes):
+    folders = [root for root, route in routes.items() if route["remote"] and root.is_dir()]
+    if not folders:
+        raise ValueError("没有可用的远程任务项目")
+    for i, root in enumerate(folders, 1):
+        print(f"{i}. {root} · {PERMISSIONS[permission_of(routes[root])]}")
+    choice = input("请选择要修改会话权限的项目编号（回车取消）：").strip()
+    if choice not in {str(i) for i in range(1, len(folders) + 1)}:
+        raise ValueError("已取消权限设置")
+    return folders[int(choice) - 1]
+
+
 def main():
     parser = argparse.ArgumentParser(description="绑定整个 Codex 或单个项目，管理本机项目连接")
-    parser.add_argument("action", choices=["qr", "restore", "bind", "list", "unbind", "auto-open"])
+    parser.add_argument("action", choices=["qr", "restore", "bind", "list", "unbind", "auto-open", "permission"])
     parser.add_argument("directory", nargs="?", help="单个项目目录。交互式 qr 省略目录时先选择绑定范围")
     parser.add_argument("--replace", action="store_true", help="确认替换原绑定")
     parser.add_argument("--reset-key", action="store_true", help="明确创建新密钥和新连接，旧结果不迁移")
@@ -152,12 +200,17 @@ def main():
     modes.add_argument("--mode", choices=["remote", "notify", "private"], help="远程任务、仅通知或隐私通知")
     modes.add_argument("--notify-only", dest="mode", action="store_const", const="notify", help="仅通知")
     parser.add_argument("--machine", action="store_true", help="整个 Codex（仅限本机，单独绑定的项目优先）")
+    parser.add_argument("--permission", choices=PERMISSIONS, help="项目远程任务权限：custom 自定义权限，full-access 完全访问")
     encryption = parser.add_mutually_exclusive_group()
     encryption.add_argument("--encrypt", action="store_true", default=None, help="开启结果端到端加密，关闭附件上传")
     encryption.add_argument("--no-encrypt", dest="encrypt", action="store_false", help="使用普通连接（新绑定默认），保留附件功能")
     parser.add_argument("--no-open", action="store_true", help="只输出二维码图片路径")
     parser.add_argument("--api", default=os.environ.get("CODEX_PROJECT_API"), help="通知服务地址，含 /notifications/v1")
     args = parser.parse_args()
+    if args.permission and (args.action not in ("qr", "permission") or args.machine or args.mode in ("notify", "private")):
+        parser.error("--permission 仅用于单个项目的远程任务绑定或 permission 命令")
+    if args.action == "permission" and args.replace:
+        parser.error("修改权限不会替换连接，请去掉 --replace")
     if args.encrypt is False and args.action != "qr":
         parser.error("--no-encrypt 只用于 qr")
     if args.reset_key and not (args.action == "qr" and args.encrypt and args.replace):
@@ -185,12 +238,19 @@ def main():
         print("新会话自动打开已" + ("开启" if args.directory == "on" else "关闭"))
         return
     routes = load()
-    root = desktop_sync.canonical(Path(args.directory or ".").expanduser())
+    if args.action == "permission" and not args.directory:
+        if not sys.stdin.isatty():
+            parser.error("请指定要修改权限的项目根目录")
+        root = choose_remote_project(routes)
+    else:
+        root = desktop_sync.canonical(Path(args.directory or ".").expanduser())
     if args.action == "list":
         for directory, item in routes.items():
             permission = "远程任务" if item["remote"] else "仅通知"
             protection = "结果加密" if result_crypto.encrypted(item["webhook"]) else "结果未加密"
             label = "隐私通知" if item["webhook"].endswith("/private") else f"{permission} · {protection}"
+            if item["remote"]:
+                label += " · " + PERMISSIONS[permission_of(item)]
             print(directory, token_of(item["webhook"])[:8] + "…", label)
         return
     if args.action == "unbind":
@@ -204,13 +264,16 @@ def main():
     if not root.is_dir() or root == root.parent:
         raise ValueError("请选择有效的项目目录")
     original = routes.get(root)
+    if args.action == "permission":
+        return change_permission(root, original, args.permission)
+    permission = None
     if args.action in ("qr", "restore"):
         import pair_project
         if restore_existing(args, original and original["webhook"], root):
             return
         if original and not args.replace:
             raise ValueError("该目录已绑定，请使用 --replace 确认替换")
-        url, remote = new_pairing(args, root)
+        url, remote, permission = new_pairing(args, root)
     else:
         if original and result_crypto.encrypted(original["webhook"]):
             raise ValueError("已有加密连接，改为普通连接请使用 qr --replace --no-encrypt")
@@ -240,6 +303,8 @@ def main():
         if root in routes and not args.replace:
             raise ValueError("该目录已绑定，请使用 --replace 确认替换")
         routes[root] = {"path": str(root), "webhook": url, "binding": str(uuid.uuid4()), "remote": remote}
+        if remote and permission:
+            routes[root]["permission"] = permission
         save(routes)
     if args.action == "qr" and remote:
         pair_project.start_agent()

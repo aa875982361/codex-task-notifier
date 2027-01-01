@@ -72,6 +72,16 @@ def choose_mode():
     return choose_binding(False)[0]
 
 
+def choose_permission():
+    print("项目远程任务的会话权限（新建和续聊）")
+    print("1. 自定义权限（默认）：保留工作区写入限制，不弹出审批。")
+    print("2. 完全访问：不受 Codex 沙箱限制，可修改项目外文件、联网和执行命令，无需逐次审批。")
+    choice = input("请选择权限（1–2，回车取消）：").strip()
+    if choice not in ("1", "2"):
+        raise ValueError("已取消权限设置")
+    return "full-access" if choice == "2" else "custom"
+
+
 def check_api(base):
     parsed = urlsplit(base)
     if not parsed.hostname or (parsed.scheme != "https" and not (

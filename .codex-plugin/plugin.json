@@ -1,6 +1,6 @@
 {
   "name": "codex-task-notifier",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "通过微信小程序远程使用 Codex，支持多人同时操作不同项目，无需复杂配置。",
   "author": {
     "name": "Codex Hook"
