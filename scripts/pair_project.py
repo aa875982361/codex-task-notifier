@@ -39,6 +39,16 @@ MODES = {
 }
 
 
+def choose_machine():
+    print("1. 单个项目（当前目录及其子目录）：", Path.cwd())
+    print("2. 整个 Codex（本机未单独绑定的项目，已有项目连接优先）")
+    print("从手机新建任务需要单个项目；整个 Codex 的远程任务只能继续已有会话。")
+    choice = input("请选择绑定范围（1–2，回车取消）：").strip()
+    if choice not in ("1", "2"):
+        raise ValueError("已取消绑定")
+    return choice == "2"
+
+
 def choose_binding(encrypt=None):
     if not sys.stdin.isatty():
         raise ValueError("请先在 Codex 中选择绑定模式，再传入 --mode remote、notify 或 private，需要结果加密时加 --encrypt")
@@ -76,8 +86,10 @@ def display(png, root, machine, mode, show):
     with tempfile.NamedTemporaryFile(suffix=".png", prefix="codex-pair-", dir=folder, delete=False) as qr:
         qr.write(png)
     try:
-        print("绑定范围：", "整台电脑的默认通知" if machine else root)
+        print("绑定范围：", "整个 Codex（本机，单独绑定的项目优先）" if machine else f"单个项目（含子目录）：{root}")
         print("绑定模式：", MODES[mode])
+        if machine and mode == "remote":
+            print("只能继续已有会话，不能从手机新建任务。")
         print("请用小程序首页「扫码绑定」，5 分钟内有效。确认前请保持本窗口打开。")
         print("二维码：", qr.name, flush=True)
         if show:

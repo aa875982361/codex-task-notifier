@@ -1,6 +1,6 @@
 {
   "name": "codex-task-notifier",
-  "version": "0.11.3",
+  "version": "0.12.0",
   "description": "Send completed Codex task notifications with an optional privacy mode.",
   "author": {
     "name": "Codex Hook"
@@ -16,6 +16,6 @@
       "Same-session reminder cancellation",
       "Optional mobile replies via codex queue"
     ],
-    "defaultPrompt": "先让我选择当前项目的绑定模式（通知并允许远程任务、仅通知或隐私通知），再按插件 README 用对应的 --mode 生成小程序绑定二维码，展示并等待扫码确认。"
+    "defaultPrompt": "请先让我选择绑定范围（这台电脑上的整个 Codex 或单个项目），再选模式（仅通知、远程任务或隐私通知，前两种可选结果加密）。整个 Codex 用 --machine，单个项目用项目绝对路径。保留已有连接，按插件 README 在电脑上显示二维码并等待扫码确认。"
   }
 }

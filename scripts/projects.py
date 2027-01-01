@@ -139,19 +139,19 @@ def pair_machine(args):
         os.replace(stream.name, path)
     if remote:
         pair_project.start_agent()
-    print("已绑定整机默认通知，单独绑定的项目仍使用原连接。")
+    print("已绑定本机的整个 Codex，单独绑定的项目仍使用原连接。")
 
 
 def main():
-    parser = argparse.ArgumentParser(description="绑定、列出或解除本机 Codex 项目")
+    parser = argparse.ArgumentParser(description="绑定整个 Codex 或单个项目，管理本机项目连接")
     parser.add_argument("action", choices=["qr", "restore", "bind", "list", "unbind", "auto-open"])
-    parser.add_argument("directory", nargs="?", default=".")
+    parser.add_argument("directory", nargs="?", help="单个项目目录。交互式 qr 省略目录时先选择绑定范围")
     parser.add_argument("--replace", action="store_true", help="确认替换原绑定")
     parser.add_argument("--reset-key", action="store_true", help="明确创建新密钥和新连接，旧结果不迁移")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--mode", choices=["remote", "notify", "private"], help="远程任务、仅通知或隐私通知")
     modes.add_argument("--notify-only", dest="mode", action="store_const", const="notify", help="仅通知")
-    parser.add_argument("--machine", action="store_true", help="仅在明确需要整机默认连接时使用")
+    parser.add_argument("--machine", action="store_true", help="整个 Codex（仅限本机，单独绑定的项目优先）")
     encryption = parser.add_mutually_exclusive_group()
     encryption.add_argument("--encrypt", action="store_true", default=None, help="开启结果端到端加密，关闭附件上传")
     encryption.add_argument("--no-encrypt", dest="encrypt", action="store_false", help="使用普通连接（新绑定默认），保留附件功能")
@@ -166,12 +166,15 @@ def main():
         parser.error("恢复不允许更改权限或替换连接")
     if (args.mode or args.machine or args.encrypt) and args.action not in ("qr", "restore"):
         parser.error("绑定模式只用于 qr")
+    if args.machine and args.directory is not None:
+        parser.error("整机连接不能同时指定项目目录")
     if args.action == "qr":
+        if args.directory is None and not args.machine and sys.stdin.isatty():
+            import pair_project
+            args.machine = pair_project.choose_machine()
         import hook_health
         hook_health.check(notify=False)
     if args.machine:
-        if args.directory != ".":
-            parser.error("整机连接不能同时指定项目目录")
         return pair_machine(args)
     if args.action == "auto-open":
         if args.directory not in ("on", "off"):
@@ -182,7 +185,7 @@ def main():
         print("新会话自动打开已" + ("开启" if args.directory == "on" else "关闭"))
         return
     routes = load()
-    root = desktop_sync.canonical(Path(args.directory).expanduser())
+    root = desktop_sync.canonical(Path(args.directory or ".").expanduser())
     if args.action == "list":
         for directory, item in routes.items():
             permission = "远程任务" if item["remote"] else "仅通知"

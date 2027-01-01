@@ -218,6 +218,43 @@ class ProjectTests(unittest.TestCase):
                 projects.main()
             post.assert_not_called()
 
+    def test_interactive_scope_then_mode_keeps_project_overrides(self):
+        import pair_project
+        path = projects.registry().parent / "codex-task-notifier.url"
+        before = projects.load()
+        url = "https://example.test/hooks/codex/"
+        with patch.dict(os.environ, CODEX_NOTIFY_WEBHOOK_URL="", CODEX_NOTIFY_URL_FILE="", PLUGIN_DATA=""), \
+                patch.object(webhook, "DEFAULT_URL_FILE", path), patch("builtins.print"), \
+                patch("sys.stdin.isatty", return_value=True), patch("sys.argv", ["projects.py", "qr", "--no-open"]), \
+                patch.object(pair_project, "invite", return_value=(url + "machine", False)) as invite:
+            with patch("builtins.input", side_effect=["2", "2"]):
+                projects.main()
+            invite.assert_called_once_with(None, pair_project.DEFAULT_API, "notify", False, machine=True)
+            self.assertEqual(projects.load(), before)
+            self.assertEqual(self.deliver(self.child).args[0], url + "alice")
+            self.assertEqual(self.deliver(self.home).args[0], url + "machine")
+            invite.return_value = (url + "child", False)
+            with patch("os.getcwd", return_value=str(self.child)), patch("builtins.input", side_effect=["1", "2"]):
+                projects.main()
+            invite.assert_called_with(self.child, pair_project.DEFAULT_API, "notify", False)
+            self.assertEqual(self.deliver(self.child).args[0], url + "child")
+            self.assertEqual(webhook.configured_url(), url + "machine")
+
+    def test_scope_cancel_conflict_and_legacy_noninteractive_default(self):
+        import pair_project
+        cmd = ["projects.py", "qr", "--mode", "notify", "--no-open"]
+        with patch.object(pair_project, "invite", return_value=("https://example.test/hooks/codex/local", False)) as invite, \
+                patch("sys.argv", cmd), patch("builtins.print"), patch("builtins.input", return_value="") as ask:
+            with patch("sys.stdin.isatty", return_value=True), self.assertRaisesRegex(ValueError, "取消"):
+                projects.main()
+            with patch("sys.argv", cmd + ["--machine", str(self.child)]), patch("sys.stderr"), self.assertRaises(SystemExit):
+                projects.main()
+            invite.assert_not_called()
+            with patch("sys.stdin.isatty", return_value=False), patch("os.getcwd", return_value=str(self.child)):
+                projects.main()
+            ask.assert_called_once()
+            invite.assert_called_once_with(self.child, pair_project.DEFAULT_API, "notify", False)
+
     def test_desktop_choices_and_mismatched_confirmation(self):
         import pair_project
         for i, mode in enumerate(["remote", "notify", "private"], 1):
